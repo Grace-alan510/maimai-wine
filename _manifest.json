@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "510.maimai-wine",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "name": "麦麦的酒",
   "description": "私聊里请她（或陪她一起）喝酒单上的东西，临时改变说话风格；带醉度、七宗罪特调、催吐药、鱼八股酒和盲盖对局小游戏。可选联动麦麦身体、可选开启黑市与背包（需麦织）。带 WebUI 管理页。",
   "author": {
@@ -33,5 +33,13 @@
     "supported_locales": [
       "zh-CN"
     ]
+  },
+  "display": {
+    "icon": {
+      "type": "local",
+      "value": "icon.png",
+      "fallback": "wine",
+      "background": "#1E132B"
+    }
   }
 }
