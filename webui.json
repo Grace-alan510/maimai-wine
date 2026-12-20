@@ -1,0 +1,41 @@
+{
+  "schema_version": 2,
+  "required_capabilities": ["custom_pages"],
+  "workspace_title": "麦麦的酒",
+  "pages": [
+    {
+      "mode": "custom",
+      "id": "panel",
+      "title": "麦麦的酒",
+      "description": "管理酒单（加新酒、改效果）、看她的背包和醉态、请她喝一杯",
+      "icon": "settings",
+      "entry": "webui/panel.html",
+      "layout": "document",
+      "queries": {
+        "overview": {"api": "webui_overview", "version": "1", "parameters": {}},
+        "export": {"api": "webui_menu_export", "version": "1", "parameters": {}}
+      },
+      "actions": {
+        "item_save": {"api": "webui_item_save", "version": "1",
+                      "parameters": {"item_json": {"type": "string", "required": true, "max_length": 6000}}},
+        "item_reset": {"api": "webui_item_reset", "version": "1",
+                       "parameters": {"item_id": {"type": "string", "required": true, "max_length": 60}}},
+        "use": {"api": "webui_use", "version": "1",
+                "parameters": {"item_id": {"type": "string", "required": true, "max_length": 60},
+                               "who": {"type": "string", "required": false, "max_length": 10}}},
+        "bag": {"api": "webui_bag", "version": "1",
+                "parameters": {"item_id": {"type": "string", "required": true, "max_length": 60},
+                               "delta": {"type": "integer", "required": false, "minimum": -1, "maximum": 1}}},
+        "game": {"api": "webui_game", "version": "1",
+                 "parameters": {"action": {"type": "string", "required": true, "max_length": 10},
+                                "arg": {"type": "string", "required": false, "max_length": 20}}},
+        "clear": {"api": "webui_clear", "version": "1",
+                  "parameters": {"who": {"type": "string", "required": false, "max_length": 10}}},
+        "menu_reset": {"api": "webui_menu_reset", "version": "1", "parameters": {}},
+        "menu_import": {"api": "webui_menu_import", "version": "1",
+                        "parameters": {"menu_json": {"type": "string", "required": true, "max_length": 60000},
+                                       "mode": {"type": "string", "required": false, "max_length": 10}}}
+      }
+    }
+  ]
+}

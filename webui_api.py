@@ -1,0 +1,240 @@
+"""麦麦的酒 — WebUI 页面用到的 API（都只给本插件的页面用，不对其他插件公开）。
+
+页面：webui/panel.html（custom 页，沙箱 iframe + window.maibot 桥）。
+返回值统一是字典，带 ok；出错时 ok=False 并给中文 error，页面直接显示。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from typing import Any
+
+from maibot_sdk import API
+
+from . import game as dgame
+from . import logic
+
+
+class WebUIApiMixin:
+    """WebUI 页面绑定的 API（短名，宿主解析为 {plugin_id}.{name}）。"""
+
+    @staticmethod
+    def _fail(text: str) -> dict[str, Any]:
+        return {"ok": False, "error": text}
+
+    def _card(self, item: logic.Item, state: dict[str, Any]) -> dict[str, Any]:
+        card = {k: item[k] for k in logic.FIELDS if k in item}
+        card["origin"] = item.get("origin", "builtin")
+        card["in_bag"] = state["bag"].get(item["id"], 0)
+        return card
+
+    @staticmethod
+    def _effect_rows(effects: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+        return [{"id": e["id"], "name": e["name"], "emoji": e.get("emoji", ""), "source": e.get("source", ""),
+                 "left_minutes": max(1, int((e["expire_ts"] - now) // 60)), "flavor": e.get("flavor", "")}
+                for e in effects]
+
+    @staticmethod
+    def _game_view(state: dict[str, Any], menu: dict[str, logic.Item]) -> dict[str, Any]:
+        game = state.get("game")
+        if not game:
+            return {"active": False, "text": "还没有开过局。"}
+        view = {"active": bool(game.get("active")), "round": game["round"], "cap": game["cap"],
+                "you": round(game["you"]), "her": round(game["her"]), "result": game.get("result", ""),
+                "hand": list(game["hand"]["you"]), "strong": sum(1 for c in game["cups"] if menu.get(c) and menu[c].abv >= dgame.STRONG_ABV),
+                "seen": [{"cup": n, "name": menu[game["cups"][n - 1]]["name"], "abv": menu[game["cups"][n - 1]].abv}
+                         for n in game.get("seen", []) if menu.get(game["cups"][n - 1])],
+                "double": bool(game.get("double", {}).get("you"))}
+        view["text"] = dgame.status(game, menu)
+        return view
+
+    @API("webui_game", description="WebUI：酒诡对局（开局 / 选杯 / 出牌 / 结束）", version="1")
+    async def webui_game(self, action: str = "状态", arg: str = "", **kwargs: Any) -> dict[str, Any]:
+        state = logic.load_state(self._state_path)
+        text = self.play_game(state, action, arg, time.time())
+        logic.save_state(self._state_path, state)
+        return {"ok": True, "message": text}
+
+    @API("webui_overview", description="WebUI：总览（酒单、背包、她和对方的状态、货架、日志、身体快照）", version="1")
+    async def webui_overview(self, **kwargs: Any) -> dict[str, Any]:
+        now = time.time()
+        menu = self.menu()
+        state = logic.load_state(self._state_path)
+        layer = logic.load_user_layer(self._user_menu_path)
+        try:
+            builtin = logic.load_builtin(self._menu_path)
+        except Exception:  # noqa: BLE001 - 内置酒单读坏时界面照样能开
+            builtin = {}
+        shelf = [{"id": s["id"], "price": s["price"], "name": menu[s["id"]]["name"], "emoji": menu[s["id"]].get("emoji", "")}
+                 for s in state.get("shelf", {}).get("items", []) if s["id"] in menu]
+        level_value = logic.drunk_now(state, now)
+        body = await self.body_snapshot()
+        body_view = ({"bac": float(body.get("bac") or 0), "sluggish": body.get("sluggish"),
+                      "last_drink": body.get("last_drink_items", "")} if body else None)
+        return {
+            "ok": True,
+            "items": [self._card(i, state) for i in menu.values()],
+            "hidden": [{"id": i, "name": builtin[i]["name"], "emoji": builtin[i].get("emoji", "")}
+                       for i in layer["disabled"] if i in builtin],
+            "errors": list(logic.menu_errors),
+            "bag": [{"id": i, "name": menu[i]["name"], "emoji": menu[i].get("emoji", ""), "count": n}
+                    for i, n in state["bag"].items() if i in menu],
+            "her": self._effect_rows(logic.active_effects(state, now), now),
+            "user": {"effects": self._effect_rows(logic.active_effects(state, now, "user"), now),
+                     "drunk": round(level_value, 1), "level": logic.drunk_level(level_value)},
+            "shelf": shelf,
+            "shelf_day": state.get("shelf", {}).get("day", ""),
+            "log": state.get("log", [])[-40:][::-1],
+            "body": body_view,
+            "limits": {"max_minutes": logic.MAX_MINUTES, "max_active": logic.MAX_ACTIVE,
+                       "max_per_item": logic.MAX_PER_ITEM, "per_trip": logic.PER_TRIP, "per_week": logic.PER_WEEK,
+                       "max_bac": self.config.body.max_bac},
+            "accident": {"enabled": self.config.accident.enabled, "min_gap_hours": self.config.accident.min_gap_hours,
+                         "mean_hours": self.config.accident.mean_hours},
+            "game": self._game_view(state, menu),
+            "features": {"market": self.config.market.enabled, "body": self.config.body.link_enabled},
+            "categories": sorted({i.get("category", "") for i in menu.values()}),
+        }
+
+    @API("webui_item_save", description="WebUI：保存一项（新增或改内置项，存进自定义层）", version="1")
+    async def webui_item_save(self, item_json: str = "", **kwargs: Any) -> dict[str, Any]:
+        try:
+            raw = json.loads(item_json)
+            if not isinstance(raw, dict):
+                raise ValueError("内容不是一个对象")
+            if not str(raw.get("id") or "").strip():  # 新增时不用手填 id，自动生成
+                raw["id"] = "my_" + uuid.uuid4().hex[:8]
+            if raw.get("rarity") == "rare" and not raw.get("price"):
+                raw["price"] = 80
+            item = logic.validate_item(raw)
+        except (ValueError, TypeError) as exc:
+            return self._fail(str(exc))
+        layer = logic.load_user_layer(self._user_menu_path)
+        layer["items"][item["id"]] = {k: v for k, v in item.items() if k not in ("origin",)}
+        layer["disabled"] = [i for i in layer["disabled"] if i != item["id"]]
+        logic.save_user_layer(self._user_menu_path, layer)
+        self._menu_stamp = None  # 界面刚写过，下一次一定重读
+        self.menu()
+        return {"ok": True, "id": item["id"]}
+
+    @API("webui_item_reset", description="WebUI：删除自定义项 / 还原内置项 / 隐藏内置项 / 取消隐藏", version="1")
+    async def webui_item_reset(self, item_id: str = "", **kwargs: Any) -> dict[str, Any]:
+        item_id = str(item_id or "").strip()
+        layer = logic.load_user_layer(self._user_menu_path)
+        try:
+            builtin = logic.load_builtin(self._menu_path)
+        except Exception:  # noqa: BLE001
+            builtin = {}
+        if item_id in layer["disabled"]:
+            layer["disabled"].remove(item_id)
+            what = "已取消隐藏"
+        elif item_id in layer["items"]:
+            del layer["items"][item_id]
+            what = "已还原为内置版本" if item_id in builtin else "已删除"
+        elif item_id in builtin:
+            layer["disabled"].append(item_id)
+            what = "已隐藏（可以在“已隐藏”里恢复）"
+        else:
+            return self._fail("酒单里没有这一项")
+        logic.save_user_layer(self._user_menu_path, layer)
+        self._menu_stamp = None  # 界面刚写过，下一次一定重读
+        self.menu()
+        return {"ok": True, "message": what}
+
+    @API("webui_menu_reset", description="WebUI：把所有酒恢复成内置效果（先备份你的自定义层；自己新增的项保留）", version="1")
+    async def webui_menu_reset(self, **kwargs: Any) -> dict[str, Any]:
+        try:
+            builtin = logic.load_builtin(self._menu_path)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(f"内置酒单读取失败：{exc}")
+        layer = logic.load_user_layer(self._user_menu_path)
+        changed = [i for i in layer["items"] if i in builtin]
+        if not changed and not layer["disabled"]:
+            return {"ok": True, "message": "所有酒已经是内置效果，没有要还原的。"}
+        backup = self._user_menu_path.with_name("menu.user.backup.json")
+        logic.save_user_layer(backup, layer)
+        layer["items"] = {i: v for i, v in layer["items"].items() if i not in builtin}
+        layer["disabled"] = []
+        logic.save_user_layer(self._user_menu_path, layer)
+        self._menu_stamp = None
+        self.menu()
+        return {"ok": True, "message": f"已还原 {len(changed)} 项修改并取消隐藏；改动前的版本备份在 {backup.name}。"}
+
+    @API("webui_use", description="WebUI：请她喝 / 我喝 / 一起喝（不经过背包，测试和玩都用这个）", version="1")
+    async def webui_use(self, item_id: str = "", who: str = "her", **kwargs: Any) -> dict[str, Any]:
+        menu = self.menu()
+        item = menu.get(str(item_id or "").strip())
+        if item is None:
+            return self._fail("酒单里没有这一项")
+        state = logic.load_state(self._state_path)
+        now = time.time()
+        ok, text = await self.serve(state, item, who if who in {"her", "user", "both"} else "her", "user", now)
+        if ok:
+            logic.save_state(self._state_path, state)
+        preview = "\n\n".join(b for b in (logic.effect_block(state["effects"], now), logic.user_block(state, now)) if b)
+        return {"ok": ok, "message": text.replace("按这个结果接话，自然地体现出来。", ""), "preview": preview,
+                **({} if ok else {"error": text})}
+
+    @API("webui_bag", description="WebUI：往她的背包放入或拿出一件", version="1")
+    async def webui_bag(self, item_id: str = "", delta: int = 1, **kwargs: Any) -> dict[str, Any]:
+        menu = self.menu()
+        item = menu.get(str(item_id or "").strip())
+        if item is None:
+            return self._fail("酒单里没有这一项")
+        state = logic.load_state(self._state_path)
+        if int(delta) > 0:
+            if not logic.bag_add(state, item["id"]):
+                return self._fail(f"背包里「{item['name']}」已经有 {logic.MAX_PER_ITEM} 个了")
+        elif not logic.bag_take(state, item["id"]):
+            return self._fail("背包里没有这一项")
+        logic.note(state, time.time(), f"背包{'放入' if int(delta) > 0 else '拿出'}：{item.shown}（界面）")
+        logic.save_state(self._state_path, state)
+        return {"ok": True}
+
+    @API("webui_clear", description="WebUI：清除她和/或对方身上的效果", version="1")
+    async def webui_clear(self, who: str = "all", **kwargs: Any) -> dict[str, Any]:
+        state = logic.load_state(self._state_path)
+        now = time.time()
+        if who in {"her", "all"}:
+            state["effects"] = []
+        if who in {"user", "all"}:
+            state["user_effects"] = []
+            state["user_drunk"] = {"v": 0.0, "t": now}
+        logic.note(state, now, f"清除效果：{ {'her': '她', 'user': '对方', 'all': '双方'}.get(who, who) }（界面）")
+        logic.save_state(self._state_path, state)
+        return {"ok": True}
+
+    @API("webui_menu_import", description="WebUI：导入自定义酒单（merge 合并 / replace 覆盖）", version="1")
+    async def webui_menu_import(self, menu_json: str = "", mode: str = "merge", **kwargs: Any) -> dict[str, Any]:
+        try:
+            data = json.loads(menu_json)
+        except ValueError as exc:
+            return self._fail(f"不是合法的 JSON：{exc}")
+        entries = data.get("items") if isinstance(data, dict) else data
+        if isinstance(entries, dict):
+            entries = [{**v, "id": k} for k, v in entries.items()]
+        if not isinstance(entries, list):
+            return self._fail("要给 {\"items\": {...}} 或者一个数组")
+        layer = logic.load_user_layer(self._user_menu_path) if mode != "replace" else {"items": {}, "disabled": []}
+        added, errors = 0, []
+        for raw in entries:
+            try:
+                item = logic.validate_item(raw)
+            except (ValueError, TypeError) as exc:
+                errors.append(f"{(raw or {}).get('id', '?') if isinstance(raw, dict) else '?'}：{exc}")
+                continue
+            layer["items"][item["id"]] = item
+            added += 1
+        if isinstance(data, dict) and mode == "replace":
+            layer["disabled"] = [str(i) for i in data.get("disabled") or []]
+        logic.save_user_layer(self._user_menu_path, layer)
+        self._menu_stamp = None  # 界面刚写过，下一次一定重读
+        self.menu()
+        return {"ok": True, "added": added, "errors": errors}
+
+    @API("webui_menu_export", description="WebUI：导出自定义酒单（只含你在界面里加的和改的）", version="1")
+    async def webui_menu_export(self, **kwargs: Any) -> dict[str, Any]:
+        layer = logic.load_user_layer(self._user_menu_path)
+        return {"ok": True, "text": json.dumps(layer, ensure_ascii=False, indent=1), "count": len(layer["items"])}

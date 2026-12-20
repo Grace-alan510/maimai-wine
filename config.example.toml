@@ -1,0 +1,17 @@
+[plugin]
+enabled = true
+config_version = "2.1.0"
+
+# 黑市与背包：开启后麦麦会自己去黑市买酒、放进背包并偶尔手滑使用（需要麦织插件）
+[market]
+enabled = false
+
+[accident]
+enabled = true
+min_gap_hours = 2.0
+mean_hours = 3.0
+
+# 联动「麦麦身体」插件：喝酒记入身体，她太醉时推开酒杯
+[body]
+link_enabled = false
+max_bac = 0.25
