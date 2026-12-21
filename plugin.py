@@ -28,23 +28,50 @@ BOTH_WORDS = {"一起", "我们", "干杯", "both", "都"}
 
 
 class PluginSection(PluginConfigBase):
-    enabled: bool = Field(default=True, description="是否启用麦麦的酒")
-    config_version: str = Field(default="2.1.0", description="配置版本")
+    __ui_label__ = "基本"
+    __ui_icon__ = "package"
+    __ui_order__ = 0
+
+    enabled: bool = Field(default=True, description="是否启用麦麦的酒", json_schema_extra={"label": "启用插件"})
+    config_version: str = Field(default="2.1.0", description="配置结构版本，不随插件版本变化，不用改",
+                                json_schema_extra={"label": "配置版本", "hint": "仅供插件升级时识别，请勿修改"})
 
 
 class MarketSection(PluginConfigBase):
-    enabled: bool = Field(default=False, description="黑市与背包：开启后麦麦会自己去黑市买酒、放进背包，并偶尔手滑用上，随机获得不同酒的效果；关闭时稀有酒可以由你直接请她喝")
+    __ui_label__ = "黑市与背包（需要麦织）"
+    __ui_icon__ = "shopping-bag"
+    __ui_order__ = 1
+
+    enabled: bool = Field(
+        default=False,
+        description="黑市与背包：开启后麦麦会自己去黑市买酒、放进背包，并偶尔手滑用上，随机获得不同酒的效果；关闭时稀有酒可以由你直接请她喝",
+        json_schema_extra={"label": "开启黑市与背包", "hint": "需要先装麦织插件，没装请保持关闭（开了也只会在日志里报错）"})
 
 
 class AccidentSection(PluginConfigBase):
-    enabled: bool = Field(default=True, description="开启黑市与背包后，她是否会手滑用掉背包里的道具")
-    min_gap_hours: float = Field(default=2.0, description="两次手滑之间至少隔几小时")
-    mean_hours: float = Field(default=3.0, description="平均几小时手滑一次（满足间隔后）")
+    __ui_label__ = "手滑（仅开了黑市才有效）"
+    __ui_icon__ = "dices"
+    __ui_order__ = 2
+
+    enabled: bool = Field(default=True, description="开启黑市与背包后，她是否会手滑用掉背包里的道具",
+                          json_schema_extra={"label": "允许她手滑", "hint": "只有开了「黑市与背包」才会生效"})
+    min_gap_hours: float = Field(default=2.0, description="两次手滑之间至少隔几小时",
+                                 json_schema_extra={"label": "手滑最短间隔（小时）"})
+    mean_hours: float = Field(default=3.0, description="平均几小时手滑一次（满足间隔后）",
+                              json_schema_extra={"label": "平均多久手滑一次（小时）"})
 
 
 class BodySection(PluginConfigBase):
-    link_enabled: bool = Field(default=False, description="联动「麦麦身体」插件：喝酒记入身体模拟，她醉得太厉害时推开酒杯")
-    max_bac: float = Field(default=0.25, description="她的血乙醇超过这个值就推开酒杯，不再喝酒")
+    __ui_label__ = "身体联动（需要麦麦身体插件）"
+    __ui_icon__ = "heart-pulse"
+    __ui_order__ = 3
+
+    link_enabled: bool = Field(
+        default=False,
+        description="联动「麦麦身体」插件：喝酒记入身体模拟，她醉得太厉害时推开酒杯",
+        json_schema_extra={"label": "开启身体联动", "hint": "需要先装麦麦身体插件，没装请保持关闭"})
+    max_bac: float = Field(default=0.25, description="她的血乙醇超过这个值就推开酒杯，不再喝酒",
+                           json_schema_extra={"label": "拒绝喝酒的醉酒上限", "hint": "0.25 约等于重度醉酒；调低她会更早推开酒杯"})
 
 
 class FeedItemsConfig(PluginConfigBase):

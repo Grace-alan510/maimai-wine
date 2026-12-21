@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "id": "510.maimai-wine",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "name": "麦麦的酒",
-  "description": "私聊里请她（或陪她一起）喝酒单上的东西，临时改变说话风格；带醉度、七宗罪特调、催吐药、鱼八股酒和盲盖对局小游戏。可选联动麦麦身体、可选开启黑市与背包（需麦织）。带 WebUI 管理页。",
+  "description": "私聊请麦麦喝一杯，说话风格临时变样；还能陪她喝、玩盲盖对局。开箱即用，黑市与身体联动为可选。带 WebUI 酒单管理。",
   "author": {
     "name": "510",
     "url": "https://github.com/Grace-alan510"

@@ -3,7 +3,7 @@ import shutil, sys
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
-SKIP = {"config.toml", "__pycache__", "dist", ".git"}
+SKIP = {"config.toml", "config_back", "__pycache__", "dist", ".git"}
 out = Path(sys.argv[1])
 if out.exists():
     shutil.rmtree(out)
