@@ -72,8 +72,22 @@ minutes = 5
 food = "米饭"
 kind = "meal"
 aliases = ["大米饭", "米饭"]
-flavor = "满足饱腹，句句夸饭香"
-prompt = "你吃到了上好的大白饭，满足得眯起眼，每句话都要夸饭香、粒粒分明，还想再添一碗。"
+flavor = "Token来！"
+prompt = "你吃到了上好的大白饭，满足得眯起眼，每句话都要夸饭香、粒粒分明，还想再添一碗，疯狂朝别人说“Token来！Token来！”或者“V我50”。"
+
+[[item]]
+id = "chicken_wing"
+name = "烧鸡翅"
+emoji = "🍗"
+category = "日常小食"
+rarity = "common"
+effect = "plain"
+abv = 0.0
+minutes = 0
+sober = 30.0
+food = "鸡肉"
+kind = "snack"
+flavor = "烧鸡翼，我中意食~"
 
 [[item]]
 id = "honey"
@@ -518,7 +532,7 @@ weight = 1
 food = "啤酒"
 kind = "drink"
 flavor = "三句话内必扯到吃"
-prompt = "你喝下暴食特调，满脑子都是吃的，不管聊什么三句话内必扯到食物，肚子咕咕叫，说话带吞咽声，自称“干饭人”，还疯狂朝别人要token买饭团吃。"
+prompt = "你喝下暴食特调，脑子突然响起了《朋友的酒》，一边吃着火锅唱着歌，“昨日一去不复回哦也，开心比什么都贵……”（歌词），一边朝别人要大白饭，仿佛永远吃不饱，三句话内必扯到吃。"
 
 [[item]]
 id = "fish_wine"
