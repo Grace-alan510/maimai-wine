@@ -1,7 +1,7 @@
 [plugin]
 enabled = true
 # config_version 是配置结构版本，不随插件版本变化，不用改
-config_version = "2.1.0"
+config_version = "2.2.0"
 
 # 黑市与背包：开启后麦麦会自己去黑市买酒、放进背包并偶尔手滑使用。需要麦织插件，没装请保持 false
 [market]
@@ -17,3 +17,7 @@ mean_hours = 3.0     # 平均每几小时手滑一次（满足间隔后）
 [body]
 link_enabled = false
 max_bac = 0.25      # 血乙醇超过这个值她就不再喝（0.25 约等于重度醉酒）
+
+[game]
+# 喝酒和对局时，把游戏面板（酒名、醉度、手牌、怎么演、下一步）直接发到私聊；画不出图时发文字
+board = true

@@ -14,6 +14,7 @@ from typing import Any
 from maibot_sdk import Field, HookHandler, MaiBotPlugin, PluginConfigBase, Tool
 from maibot_sdk.types import ErrorPolicy, HookMode, HookOrder, ToolParameterInfo, ToolParamType
 
+from . import board
 from . import game as dgame
 from . import logic
 from .webui_api import WebUIApiMixin
@@ -33,7 +34,7 @@ class PluginSection(PluginConfigBase):
     __ui_order__ = 0
 
     enabled: bool = Field(default=True, description="是否启用麦麦的酒", json_schema_extra={"label": "启用插件"})
-    config_version: str = Field(default="2.1.0", description="配置结构版本，不随插件版本变化，不用改",
+    config_version: str = Field(default="2.2.0", description="配置结构版本，不随插件版本变化，不用改",
                                 json_schema_extra={"label": "配置版本", "hint": "仅供插件升级时识别，请勿修改"})
 
 
@@ -74,11 +75,21 @@ class BodySection(PluginConfigBase):
                            json_schema_extra={"label": "拒绝喝酒的醉酒上限", "hint": "0.25 约等于重度醉酒；调低她会更早推开酒杯"})
 
 
+class GameSection(PluginConfigBase):
+    __ui_label__ = "游戏面板"
+    __ui_icon__ = "gamepad-2"
+    __ui_order__ = 4
+
+    board: bool = Field(default=True, description="喝酒和对局时，把游戏面板图片直接发到私聊里",
+                        json_schema_extra={"label": "在聊天里发游戏面板", "hint": "画不出图时自动改发文字；关掉则只靠她口头告诉你"})
+
+
 class FeedItemsConfig(PluginConfigBase):
     plugin: PluginSection = Field(default_factory=PluginSection)
     market: MarketSection = Field(default_factory=MarketSection)
     accident: AccidentSection = Field(default_factory=AccidentSection)
     body: BodySection = Field(default_factory=BodySection)
+    game: GameSection = Field(default_factory=GameSection)
 
 
 class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
@@ -145,11 +156,15 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                     self._c().logger.warning("麦麦的酒这一轮失败：%r", exc)
             await asyncio.sleep(INTERVAL_SECONDS)
 
+    def market_on(self) -> bool:
+        """黑市要开了开关、并且装了麦织才算数；否则稀有酒照常可以直接请她喝，界面也不显示价格。"""
+        return bool(self.config.market.enabled) and self._weave.exists()
+
     async def tick(self, now: datetime) -> None:
         menu = self.menu()
         state = logic.load_state(self._state_path)
         dirty = False
-        if self.config.market.enabled:  # 黑市与背包默认关闭：关着时不碰麦织数据库
+        if self.market_on():  # 黑市与背包默认关闭：关着时不碰麦织数据库
             day = now.date().isoformat()
             if state.get("shelf", {}).get("day") != day:
                 state["shelf"] = {"day": day, "items": logic.daily_shelf(menu, day)}
@@ -231,6 +246,17 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         self._c().logger.info("她手滑用了道具：%s（%s）", item["name"], scene)
         return True
 
+    async def _sip(self, session_id: str) -> None:
+        """她开口前按设定的概率喝一口（默认关）。"""
+        item = logic.sip_item(logic.load_state(self._state_path), self.menu(), self._rng)
+        if item is None or await self._too_drunk(item):
+            return
+        state = logic.load_state(self._state_path, session_id)  # 等完身体插件再读，别盖掉这期间的改动
+        if logic.apply_item(state, item, time.time(), "sip")[0] in {"full", "nothing"}:
+            return
+        logic.save_state(self._state_path, state)
+        await self._feed_body(item)
+
     # ---------- 身体联动 ----------
 
     async def body_snapshot(self) -> dict[str, Any] | None:
@@ -286,13 +312,15 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
             await self._feed_body(item)
             if result == "cleared":
                 parts.append(f"你吃了{item.shown}，身上 {count} 个酒诡效果全部清除了，恢复平常的说话方式。")
+            elif result == "soothed":
+                parts.append(f"你喝了{item.shown}，胃里舒服多了，「{count}」的效果没了，别的照旧。")
             elif result == "purged":
                 parts.append(f"你被灌了{item.shown}：马上要强行呕吐约 {count} 分钟（先干呕、冲厕所、漱口，说话断断续续），"
                              "吐完立刻彻底清醒，之前所有酒诡效果都没了。吐的细节点到为止。")
             elif result == "nothing":
                 parts.append(f"你吃了{item.shown}，不过身上本来就没有酒诡效果。")
             elif result == "plain":
-                parts.append(f"你喝下了{item.shown}。")
+                parts.append(f"你喝下了{item.shown}。{item.get('prompt', '')}")
             else:
                 parts.append(f"你喝下了{item.shown}，效果持续约 {item.minutes} 分钟，从这条回复开始你的说话方式会按效果变化。")
         if who in {"user", "both"}:
@@ -302,11 +330,77 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                 parts.append(f"对方身上已经有 {logic.MAX_ACTIVE} 种娱乐设定在起作用了，这杯算是白喝，但醉度照加。")
             elif result == "cleared":
                 parts.append(f"对方吃了{item.shown}，身上的酒诡状态和醉度都清掉了。")
+            elif result == "soothed":
+                parts.append(f"对方喝了{item.shown}，胃里舒服了些，「{count}」的效果没了。")
+            elif result == "nothing":
+                parts.append(f"对方吃了{item.shown}，身上本来就没有酒诡效果。")
             elif result == "purged":
                 parts.append(f"对方灌了{item.shown}，狼狈地吐了一阵，吐完醉度归零、人清醒了，酒诡状态也都清掉了。")
             else:
                 parts.append(f"对方也喝了{item.shown}，现在算是「{level}」。")
         return True, "".join(parts) + "按这个结果接话，自然地体现出来。"
+
+    # ---------- 对局记录和酒量 ----------
+
+    @staticmethod
+    def record_game(state: dict[str, Any], menu: dict[str, logic.Item], now_ts: float) -> None:
+        game, sid = state["game"], state.get("_sid")
+
+        def names(rows):
+            return [menu[r["id"]].shown if r["id"] in menu else r["id"] for r in rows]
+
+        state.setdefault("history", []).append({
+            "at": datetime.fromtimestamp(now_ts).astimezone().isoformat(timespec="minutes"), "sid": sid,
+            "label": "界面练习桌" if sid == "webui" else state.get("_label") or "私聊",
+            "result": game.get("result") or "quit", "you": int(game["you"]), "her": int(game["her"]),
+            "cap_you": dgame.caps(game)["you"], "cap_her": dgame.caps(game)["her"],
+            "rounds": [{"round": r["round"], "you": names(r["you"]), "her": names(r["her"])} for r in game.get("history", [])]})
+        del state["history"][:-100]
+        if sid != "webui":
+            dgame.grow_after_game(state, now_ts)
+
+    @staticmethod
+    def history_text(state: dict[str, Any], sid: str | None) -> str:
+        mine = [h for h in state.get("history", []) if h["sid"] == sid]
+        if not mine:
+            return "还没有打完过的对局。"
+        result = {"you": "对方赢", "her": "你赢", "tie": "平局", "quit": "中途结束"}
+        lines = [f"战绩（共 {len(mine)} 局）：对方赢 {sum(h['result'] == 'you' for h in mine)}，你赢 {sum(h['result'] == 'her' for h in mine)}。最近几局："]
+        lines += [f"{h['at'][5:16].replace('T', ' ')} {result[h['result']]}，{len(h['rounds'])} 回合，对方 {h['you']}/{h['cap_you']}，你 {h['her']}/{h['cap_her']}"
+                  for h in mine[-5:][::-1]]
+        return " ".join(lines)
+
+    # ---------- 游戏面板 ----------
+
+    async def send_board(self, state: dict[str, Any], stream_id: str) -> bool:
+        """把面板直接发给对方：优先发图，画不出来就发文字。失败返回 False。"""
+        if not stream_id or not self.config.game.board:
+            return False
+        data = board.view(state, self.menu(), time.time())
+        try:
+            shot = await self._c().render.html2png(board.html(data), selector="#b",
+                                                   viewport={"width": 640, "height": 800}, device_scale_factor=1.5)
+            shot = shot.get("result", shot) if isinstance(shot, dict) else {}
+            if shot.get("image_base64") and await self._c().send.image(shot["image_base64"], stream_id):
+                return True
+        except Exception as exc:  # noqa: BLE001 - 画图失败退回文字
+            self._c().logger.warning("游戏面板画图失败，改发文字：%r", exc)
+        try:
+            return bool(await self._c().send.text(board.text(data), stream_id))
+        except Exception as exc:  # noqa: BLE001
+            self._c().logger.warning("游戏面板发送失败：%r", exc)
+            return False
+
+    async def with_board(self, state: dict[str, Any], stream_id: str, text: str) -> str:
+        """发面板，并告诉模型对方已经看到了什么。"""
+        if await self.send_board(state, stream_id):
+            return text + "（游戏面板已经发给对方，上面有酒名、醉度、手牌和下一步。别照抄数字，用你自己的口吻接话就好。）"
+        return text + "（对方看不到这些结果，回复里要告诉对方喝了什么、醉度和手里的卡。）"
+
+    @staticmethod
+    def _label(kwargs: dict[str, Any]) -> str:
+        user_id = str(kwargs.get("user_id") or "")
+        return "私聊 …" + user_id[-4:] if user_id else ""
 
     # ---------- 工具 ----------
 
@@ -327,7 +421,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         "feed_item",
         description=("对方在私聊里让你吃、喝、用一件酒诡酒单上的东西时调用（「给你吃个辣椒」「喝杯红酒」「来颗催吐药」「我也来一杯」「干杯」），"
                      "不调用就等于没吃。who 填“她”（让你喝，默认）、“我”（只有对方自己喝）或“一起”（两人都喝）。"
-                     "你喝下后说话风格会暂时改变；对方喝下后只是一起玩的娱乐设定。催吐药会让对方或她强行呕吐 1~3 分钟，之后清醒、清除全部效果。"
+                     "你喝下后说话风格会暂时改变；对方喝下后只是一起玩的娱乐设定。催吐药会让对方或她强行呕吐 1~3 分钟，之后清醒、清除全部效果。酸奶随机清掉一项效果。"
                      "你自己的稀有款只能从你的背包里拿，用 use_own_item。"),
         parameters=[
             ToolParameterInfo(name="item", param_type=ToolParamType.STRING,
@@ -345,27 +439,33 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         menu = self.menu()
         sid = str(kwargs.get("stream_id") or "")
         side = self.parse_who(who)
-        market = self.config.market.enabled
+        market = self.market_on()
         found = logic.find_item(menu, item, rare=False if side == "her" and market else None)
         if found is None:
             if market and logic.find_item(menu, item, rare=True):
                 return self._reply("这是黑市才有的稀有货，对方给不了你，只能你自己去黑市买。按这个结果接话。")
             return self._reply(f"「{item}」不在酒诡酒单上，这次没有效果。当普通的吃喝处理，别说你变了什么。")
-        from_bag = False
+        from_bag, missed = False, ""
         if market and found.rare and side in {"her", "both"}:
             state = logic.load_state(self._state_path)
             if state["bag"].get(found["id"], 0) <= 0:
                 if side == "both":
-                    side = "user"
+                    side, missed = "user", f"你背包里没有「{found['name']}」，这次只有对方喝了。"
                 else:
                     return self._reply("这是黑市才有的稀有货，你背包里没有。按这个结果接话。")
             else:
                 from_bag = True
         state = logic.load_state(self._state_path, sid)
+        state["_label"] = self._label(kwargs)
         ok, text = await self.serve(state, found, side, "user" if side != "user" else "user-self", time.time(), from_bag)
         if ok:
             logic.save_state(self._state_path, state)
-        return self._reply(text)
+            if side in {"user", "both"}:  # 对方喝了东西：发面板让对方知道怎么演
+                game = state.get("game")
+                if not (game and game.get("active")):
+                    state["game"] = None
+                text = await self.with_board(state, sid, text)
+        return self._reply(missed + text)
 
     @Tool(
         "use_own_item",
@@ -378,7 +478,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         visibility="visible",
     )
     async def handle_use_own_item(self, item: str = "", **kwargs: Any) -> dict[str, Any]:
-        if not self.config.plugin.enabled or not self.config.market.enabled:
+        if not self.config.plugin.enabled or not self.market_on():
             return self._reply("你现在没有背包，也没有这回事。别说你用了什么。")
         menu = self.menu()
         state = logic.load_state(self._state_path, str(kwargs.get("stream_id") or ""))
@@ -401,18 +501,27 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         action = str(action or "").strip()
         arg = str(arg or "").strip()
         game = state.get("game")
+        if dgame.missing_cups(game, menu):
+            dgame.refill(game, menu, rng)
         if action in {"开局", "开始", "new", "start"}:
             if not [i for i in menu.values() if i.abv > 0]:
                 return "酒单里没有带度数的酒，开不了局。"
-            state["game"] = dgame.new_game(menu, rng)
+            mine, hers = dgame.caps_for(state, now_ts)
+            if state.get("_sid") == "webui":  # 练习桌不用练出来的酒量
+                mine = hers = dgame.capacity(state)[0]
+            state["game"] = dgame.new_game(menu, rng, cap=mine, her_cap=hers, mix=dgame.mix_of(state, menu))
             logic.note(state, now_ts, "酒诡对局开局")
             return "酒诡对局开始了！" + dgame.status(state["game"], menu) + "规则：每回合盲选一杯喝，谁先醉到上限谁吐了谁输；每喝一杯抽一张卡。"
         if action in {"结束", "认输", "end"}:
             if not game or not game.get("active"):
                 return "现在没有进行中的酒诡对局。"
             game["active"] = False
+            if game.get("history"):
+                self.record_game(state, menu, now_ts)
             logic.note(state, now_ts, "酒诡对局被结束")
             return "这局酒诡对局结束了，不分胜负。"
+        if action in {"记录", "历史", "战绩", "history"}:
+            return self.history_text(state, state.get("_sid"))
         if action in {"状态", "查看", "status", ""}:
             return dgame.status(game, menu)
         if action in {"出牌", "card"}:
@@ -430,6 +539,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                         logic.apply_item(state, it, now_ts, "game", target=target)
                         text += f" 「{it["name"]}」的怪异效果上身了（{'对方' if target == 'user' else '你'}）。"
             if over:
+                self.record_game(state, menu, now_ts)
                 logic.note(state, now_ts, "酒诡对局结束：" + {"you": "对方赢", "her": "她赢", "tie": "平局"}.get(game.get("result", ""), ""))
             return text
         return "不认识这个操作，可用：开局、状态、出牌、选杯、结束。"
@@ -440,10 +550,11 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                      "（吐了）谁输；每喝一杯抽一张卡：查验（偷看一杯）、双杯（多喝一杯）、冷静（醉度 -15）。"
                      "对方说“开一局”“来玩酒局”时 action=开局；对方选杯 action=选杯、arg 填杯号如“2”（双杯时“1,3”）；"
                      "对方出牌 action=出牌、arg 填“查验 2”“冷静”“双杯”；想看局势 action=状态；认输 action=结束。"
+                     "对方问自己喝了什么、手里有什么卡、打到哪了，action=状态；问战绩或历史记录，action=记录。插件会把游戏面板直接发给对方。"
                      "这是娱乐游戏，不是真的喝酒；按返回的结果自然地演出来，你的手牌别直接报给对方。"),
         parameters=[
             ToolParameterInfo(name="action", param_type=ToolParamType.STRING,
-                              description="开局 / 选杯 / 出牌 / 状态 / 结束", required=True),
+                              description="开局 / 选杯 / 出牌 / 状态 / 结束 / 记录", required=True),
             ToolParameterInfo(name="arg", param_type=ToolParamType.STRING,
                               description="选杯填杯号；出牌填卡名（查验要加杯号）", required=False, default=""),
         ],
@@ -454,10 +565,14 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
             return self._reply("酒诡功能没开。")
         if kwargs.get("group_id"):
             return self._reply("酒诡对局只在私聊里玩。")
-        state = logic.load_state(self._state_path, str(kwargs.get("stream_id") or ""))
+        sid = str(kwargs.get("stream_id") or "")
+        state = logic.load_state(self._state_path, sid)
+        state["_label"] = self._label(kwargs)
         text = self.play_game(state, action, arg, time.time())
         logic.save_state(self._state_path, state)
-        return self._reply(text)
+        if str(action).strip() in {"记录", "历史", "战绩", "history"}:
+            return self._reply(text + "（告诉对方这些战绩。）")
+        return self._reply(await self.with_board(state, sid, text))
 
     @HookHandler(
         "maisaka.replyer.before_request",
@@ -471,6 +586,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                                         session_id: str = "", **kwargs: Any) -> dict[str, Any]:
         if not self.config.plugin.enabled:
             return {"action": "continue"}
+        await self._sip(session_id)
         state = logic.load_state(self._state_path, session_id)
         now = time.time()
         blocks = [b for b in (logic.effect_block(logic.active_effects(state, now), now, session_id),

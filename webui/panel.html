@@ -12,7 +12,7 @@
     --muted: var(--maibot-muted, #7a736b);
     --soft: var(--maibot-soft, #f2ede6);
     --border: var(--maibot-border, rgba(29, 26, 23, 0.12));
-    --primary: var(--maibot-primary, #b4532a);
+    --primary: #e0246c;
     --primary-fg: var(--maibot-primary-foreground, #ffffff);
     --danger: var(--maibot-danger, #c43c3c);
     --good: #2f8a4e;
@@ -93,6 +93,40 @@
   .log time { color: var(--muted); font-size: 12px; margin-right: 8px; }
   .empty { color: var(--muted); padding: 8px 0; }
   .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  /* 酒局舞台：固定的夜色酒吧，不随深浅色主题变 */
+  .stage { --night: #150b18; --wine2: #3a1233; --pink: #ff2e7e; --blush: #ff9ecb; --bone: #f1e8dc; --venom: #46f06a; --violet: #b52fd0;
+           color: var(--bone); background: radial-gradient(ellipse 60% 70% at 50% 0, #4a1640, var(--night) 100%);
+           border: 4px solid #6a3560; padding: 18px 20px 22px; margin-bottom: 16px; }
+  .stage .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .stage .tag { background: var(--pink); color: #fff; font-weight: 900; font-size: 18px; padding: 3px 28px 3px 14px; clip-path: polygon(0 8%, 100% 0, 92% 52%, 100% 100%, 2% 92%); }
+  .stage .round { background: var(--bone); color: var(--night); font: 900 18px Bahnschrift, Impact, "Microsoft YaHei", sans-serif; padding: 2px 16px 2px 26px; clip-path: polygon(6% 0, 100% 8%, 97% 100%, 0 90%, 7% 50%); }
+  .floor { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(300px, 2fr) minmax(150px, 1fr); gap: 16px; align-items: end; margin-top: 14px; }
+  .duel { border: 3px solid #6a3560; background: #1f0f22; padding: 10px 14px; align-self: stretch; }
+  .duel .who { color: #c9a9c0; font-size: 13px; }
+  .duel .num { font: 900 54px/1.1 Bahnschrift, Impact, sans-serif; } .duel .num small { font-size: 18px; color: #8d6b86; }
+  .duel .bar { background: #38203a; border-radius: 0; height: 12px; }
+  .shelf { display: flex; justify-content: center; gap: 24px; background: linear-gradient(#0000 164px, #8a5a3c 164px, #4a2b22 176px, #0000 176px); }
+  .bottle { width: 112px; border: 0; background: none; color: inherit; font: inherit; padding: 0; text-align: center; cursor: default; }
+  .bottle svg { display: block; width: 112px; height: 176px; }
+  button.bottle:not(:disabled) { cursor: pointer; transition: transform .15s, filter .15s; }
+  button.bottle:not(:disabled):hover, button.bottle:focus-visible, button.bottle.picked { transform: translateY(-12px); filter: drop-shadow(0 0 12px #ff2e7e); }
+  .bottle .cap { display: block; font-size: 12px; color: #e6cbdd; min-height: 38px; padding-top: 6px; }
+  .hint { text-align: center; color: var(--blush); margin: 0 0 8px; font-size: 14px; }
+  .hand { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
+  .pcard { width: 168px; background: var(--bone); color: #2a1430; border: 4px solid var(--pink); border-radius: 10px; padding: 8px 10px; text-align: center; font: inherit; }
+  .pcard b { display: block; font-size: 19px; } .pcard span { font-size: 12px; color: #6a3560; }
+  button.pcard { cursor: pointer; } button.pcard:hover { transform: translateY(-5px); }
+  .pour { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-top: 14px; }
+  .glassrow { background: #2a1430; border-left: 6px solid var(--pink); padding: 8px 12px; } .glassrow.her { border-left-color: var(--violet); }
+  .glassrow .sub { color: #c9a9c0; font-size: 12px; }
+  .result { margin-top: 14px; text-align: center; font-weight: 900; font-size: 24px; background: var(--pink); color: #fff; padding: 6px; clip-path: polygon(0 10%, 100% 0, 97% 100%, 2% 92%); }
+  .stage .btn { background: transparent; border-color: #8d6b86; color: var(--bone); }
+  .stage .btn.primary { background: var(--pink); border-color: var(--pink); color: #fff; }
+  .stage .chip { background: transparent; border-color: #8d6b86; color: var(--bone); }
+  .stage .chip.on { background: var(--bone); color: var(--night); }
+  .stage .empty, .stage .note { color: #c9a9c0; }
+  @media (max-width: 760px) { .floor { grid-template-columns: 1fr 1fr; } .floor .shelfbox { grid-column: 1 / -1; grid-row: 1; } .shelf { gap: 6px; } .bottle, .bottle svg { width: 96px; } }
+  @media (prefers-reduced-motion: reduce) { .stage * { transition: none !important; } }
   .warnbox { border: 1px solid var(--warn); color: var(--warn); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; }
 </style>
 </head>
@@ -113,7 +147,7 @@
   "use strict";
   var TABS = [["overview", "总览"], ["menu", "酒单"], ["market", "黑市与背包"], ["game", "酒诡对局"], ["share", "导入导出"]];
   var WHO = { her: "她", user: "我", both: "一起" };
-  var S = { tab: "overview", data: null, q: "", cat: "", rare: "", editing: null, preview: "", exportText: "", importMsg: "", gameMsg: "" };
+  var S = { tab: "overview", data: null, q: "", cat: "", rare: "", editing: null, preview: "", exportText: "", importMsg: "", table: "", picks: [], peek: false, open: "" };
   var $ = function (id) { return document.getElementById(id); };
 
   function esc(v) {
@@ -163,28 +197,104 @@
     }).join("");
   }
 
+  // ---------- 酒局舞台（总览和对局共用） ----------
+  var HELP = { "查验": "偷看一杯的度数", "双杯": "这回合喝两杯", "冷静": "醉度 -15" };
+  var RESULT = { you: "你赢了，她吐了", her: "她赢了，你吐了", tie: "两人一起吐了，平局" };
+  function table() {
+    var t = S.data.tables || [];
+    return t.filter(function (x) { return x.key === S.table; })[0] || t[0];
+  }
+  function duel(label, value, cap, color, extra) {
+    return '<div class="duel"><div class="who">' + label + '</div><div class="num">' + value + "<small> / " + cap + "</small></div>"
+      + '<div class="bar"><i style="width:' + Math.min(100, value / cap * 100) + "%;background:" + color + '"></i></div>' + (extra || "") + "</div>";
+  }
+  function pours(g) {
+    if (!g.last) return "";
+    var row = function (mine) {
+      return function (c) {
+        return '<div class="glassrow' + (mine ? "" : " her") + '"><div class="sub">第 ' + g.last.round + " 回合，" + (mine ? "你" : "她") + "喝了 " + c.cup + " 号杯</div><b>"
+          + esc(c.emoji + " " + c.name) + "</b> " + c.abv + " 度" + (mine && c.flavor ? "<div>这样演：" + esc(c.flavor) + "</div>" : "")
+          + (mine && c.card ? '<div class="sub">抽到「' + esc(c.card) + "」卡</div>" : "") + "</div>";
+      };
+    };
+    return '<div class="pour">' + g.last.you.map(row(true)).join("") + g.last.her.map(row(false)).join("") + "</div>";
+  }
+  function stage(t) {
+    var g = t.game, play = t.playable, live = g && g.active;
+    var chips = (S.data.tables || []).map(function (x) {
+      return '<button class="chip' + (x.key === t.key ? " on" : "") + '" data-act="table" data-v="' + esc(x.key) + '">' + esc(x.name)
+        + (x.game && x.game.active ? "（对局中）" : "") + "</button>";
+    }).join(" ");
+    var h = '<div class="stage"><div class="top"><span class="tag">酒诡对局</span><span>' + chips + "</span>"
+      + '<span class="round">' + (g ? "ROUND " + g.round : "未开局") + "</span></div>";
+    var mineExtra = t.effects.map(function (e) {
+      return "<div>" + esc(e.emoji) + " <b>" + esc(e.name) + "</b> " + e.left + " 分钟<br>这样演：" + esc(e.flavor) + "</div>";
+    }).join("") || '<div class="sub">身上没有酒劲</div>';
+    var shelf = '<div class="shelfbox">';
+    if (live) {
+      shelf += '<p class="hint">盲盖里有 ' + g.strong + " 杯烈酒" + (play ? (g.double ? "，点两瓶" : "，点一瓶喝下") : "，在聊天里回复杯号") + '</p><div class="shelf">';
+      shelf += [1, 2, 3].map(function (n) {
+        var s = g.seen[n];
+        return '<button class="bottle' + (S.picks.indexOf(n) >= 0 ? " picked" : "") + '" data-act="pick" data-n="' + n + '"' + (play ? "" : " disabled")
+          + ' aria-label="' + n + ' 号杯">' + S.data.art[n][s ? 1 : 0] + '<span class="cap">'
+          + (s ? esc(s.name) + "<br>" + s.abv + " 度" : "未知") + "</span></button>";
+      }).join("") + "</div>";
+    } else {
+      shelf += (g && g.result ? '<div class="result">' + RESULT[g.result] + "</div>" : '<p class="hint">桌上还没有酒</p>')
+        + (play ? '<p style="text-align:center"><button class="btn primary" data-act="game" data-a="开局" data-g="">' + (g ? "再来一局" : "开一局") + "</button></p>"
+          : '<p class="hint">在聊天里对她说“开一局”</p>');
+    }
+    shelf += "</div>";
+    h += '<div class="floor">'
+      + duel("她的醉度", g ? g.her : 0, g ? g.caps.her : S.data.capacity.her, "#b52fd0", g ? '<div class="sub">手里 ' + g.her_cards + " 张卡</div>" : "")
+      + shelf
+      + duel("你的醉度", g ? g.you : t.drunk, g ? g.caps.you : 100, "#46f06a", mineExtra) + "</div>";
+    if (g && g.hand.length && live) {
+      h += '<div class="hand">' + g.hand.map(function (c) {
+        var tag = play ? "button" : "div";
+        return "<" + tag + ' class="pcard"' + (play ? ' data-act="card" data-v="' + esc(c) + '"' : "") + "><b>" + esc(c) + "</b><span>"
+          + (S.peek && c === "查验" ? "现在点一瓶酒偷看" : HELP[c]) + "</span></" + tag + ">";
+      }).join("") + "</div>";
+    } else if (live) h += '<p class="hint" style="margin-top:14px">手里还没有卡，每喝一杯抽一张</p>';
+    if (g) h += pours(g);
+    if (live && play) h += '<p style="text-align:right;margin:10px 0 0"><button class="btn small" data-act="game" data-a="结束" data-g="">认输结束</button></p>';
+    return h + "</div>";
+  }
+
+  function sipCard() {
+    var s = S.sip || S.data.sip;
+    var h = '<div class="card" style="margin-bottom:14px"><h2>说话时随机小酌</h2>'
+      + '<div class="row"><label><input type="checkbox" id="sipon"' + (s.on ? " checked" : "") + '> 开启</label>'
+      + '<label>每次开口的概率 <input type="number" id="sipchance" min="0.01" max="100" step="0.01" value="' + esc(s.chance) + '" style="width:90px"> %</label>'
+      + '<button class="btn primary" data-act="sip">保存</button></div>'
+      + '<div class="row" style="margin-top:8px"><span class="meta">她会喝的类别</span>' + (S.data.categories || []).map(function (c) {
+        return '<label><input type="checkbox" data-sip="' + esc(c) + '"' + (s.cats.indexOf(c) >= 0 ? " checked" : "") + "> " + esc(c) + "</label>";
+      }).join("") + "</div>"
+      + '<div class="note">默认关闭。开启后，她回复前按这个概率从开着的类别里随机喝一个，说话风格跟着变。不花钱、不用背包。</div></div>';
+    return h;
+  }
+  function sipDraft() {
+    S.sip = { on: $("sipon").checked, chance: $("sipchance").value,
+      cats: Array.prototype.map.call(document.querySelectorAll("[data-sip]:checked"), function (el) { return el.getAttribute("data-sip"); }) };
+  }
+
   // ---------- 总览 ----------
   function viewOverview() {
-    var d = S.data, b = d.body, u = d.user;
+    var d = S.data, b = d.body;
     var bacPct = b ? Math.min(100, Math.round(b.bac / d.limits.max_bac * 100)) : 0;
-    var html = '<div class="grid2">';
-    html += '<div class="card"><h2>她的状态</h2>';
+    var html = stage(table()) + sipCard();
+    html += '<div class="grid2"><div class="card"><h2>她身上的效果</h2>';
     html += b ? '<div class="meta"><span>血乙醇（身体模拟）</span><b>' + b.bac.toFixed(3) + "</b>" + badge("上限 " + d.limits.max_bac)
       + (b.last_drink ? "<span>最近：" + esc(b.last_drink) + "</span>" : "") + '</div><div class="bar wine"><i style="width:' + bacPct + '%"></i></div>'
       : '<div class="note">' + (d.features.body ? "身体模拟没连上，只能显示酒诡效果。" : "没有联动身体模拟（默认关闭，在插件配置里打开「联动麦麦身体」）。") + "</div>";
     html += effectList(d.her, "身上没有酒诡效果。");
-    html += '<div class="row" style="margin-top:10px"><button class="btn small" data-act="clear" data-who="her">清除她的效果</button></div></div>';
-    html += '<div class="card"><h2>你的状态（一起玩的娱乐设定）</h2>';
-    html += '<div class="meta"><span>醉度</span><b>' + u.drunk + "/100</b>" + badge(u.level, u.level === "清醒" ? "ok" : "abv") + "</div>";
-    html += '<div class="bar"><i style="width:' + Math.min(100, u.drunk) + '%"></i></div>';
-    html += effectList(u.effects, "你还没喝过什么。在“酒单”里点“我喝”试试。");
-    html += '<div class="row" style="margin-top:10px"><button class="btn small" data-act="clear" data-who="user">醒酒</button>'
-      + '<button class="btn small" data-act="clear" data-who="all">双方都清除</button></div></div></div>';
+    html += '<div class="row" style="margin-top:10px"><button class="btn small" data-act="clear" data-who="her">清除她的效果</button>'
+      + '<button class="btn small" data-act="clear" data-who="user">给所有人醒酒</button></div></div>';
     html += '<div class="card"><h2>最近动静</h2>';
-    html += d.log.length ? '<ul class="log">' + d.log.map(function (l) {
+    html += d.log.length ? '<ul class="log">' + d.log.slice(0, 12).map(function (l) {
       return "<li><time>" + esc((l.at || "").replace("T", " ").slice(5, 16)) + "</time>" + esc(l.text) + "</li>";
     }).join("") + "</ul>" : '<div class="empty">还没有记录。</div>';
-    html += "</div>";
+    html += "</div></div>";
     if (S.preview) html += '<div class="preview"><b>刚才注入给她的提示词：</b>\n' + esc(S.preview) + "</div>";
     return html;
   }
@@ -206,6 +316,7 @@
     if (i.bypass) h += badge("无视限制", "sin");
     if (i.effect === "clear") h += badge("清除效果", "ok");
     if (i.effect === "purge") h += badge("催吐 · 吐完清零", "ok");
+    if (i.effect === "soothe") h += badge("清除随机一项", "ok");
     if (i.effect === "plain") h += badge("只喝不变", "");
     if (i.effect === "style") h += badge(Math.min(i.minutes || 1, 30) + " 分钟");
     if (i.origin === "custom") h += badge("自定义", "ok");
@@ -224,13 +335,14 @@
   function field(label, key, value, opts) {
     opts = opts || {};
     var cls = opts.full ? "full" : "";
+    var off = opts.hidden ? ' style="display:none"' : "";
     if (opts.options) {
       return '<label class="' + cls + '">' + label + '<select data-f="' + key + '">' + opts.options.map(function (o) {
         return '<option value="' + esc(o[0]) + '"' + (String(value) === String(o[0]) ? " selected" : "") + ">" + esc(o[1]) + "</option>";
       }).join("") + "</select></label>";
     }
     if (opts.area) return '<label class="' + cls + '">' + label + '<textarea data-f="' + key + '" placeholder="' + esc(opts.ph || "") + '">' + esc(value) + "</textarea></label>";
-    return '<label class="' + cls + '">' + label + '<input data-f="' + key + '" value="' + esc(value) + '" placeholder="' + esc(opts.ph || "") + '"'
+    return '<label class="' + cls + '"' + off + ">" + label + '<input data-f="' + key + '" value="' + esc(value) + '" placeholder="' + esc(opts.ph || "") + '"'
       + (opts.readonly ? " readonly" : "") + (opts.list ? ' list="' + opts.list + '"' : "") + "></label>";
   }
   function editor() {
@@ -238,15 +350,15 @@
     var cats = (S.data.categories || []).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("");
     var h = '<div class="card" style="margin-bottom:14px"><h2>' + (e._new ? "新增一项" : "编辑：" + esc(e.name)) + "</h2>";
     h += '<datalist id="catlist">' + cats + '</datalist><div class="form">';
-    h += field("名字", "name", e.name || "") + field("图标", "emoji", e.emoji || "", { ph: "🍸" });
+    h += field("名字", "name", e.name || "");
     h += field("分类", "category", e.category || "", { list: "catlist", ph: "怪药水 / 七宗罪特调 / ……" });
-    h += field("效果类型", "effect", e.effect || "style", { options: [["style", "改说话风格"], ["clear", "清除全部效果"], ["purge", "催吐（吐 1~3 分钟后清零）"], ["plain", "只喝下去（解酒水之类）"]] });
+    h += field("效果类型", "effect", e.effect || "style", { options: [["style", "改说话风格"], [e.effect === "purge" ? "purge" : "clear", "清除效果"], ["soothe", "清除随机一项效果"], ["plain", "只喝下去（解酒水之类）"]] });
     h += field("度数", "abv", e.abv == null ? "" : e.abv, { ph: "0~96，不是酒就留空" }) + field("持续分钟（最多 30）", "minutes", e.minutes == null ? "" : e.minutes);
     if (f.market) {
       h += field("稀有度", "rarity", e.rarity || "common", { options: [["common", "常规（直接请她喝）"], ["rare", "稀有（只在黑市买）"]] });
-      h += field("黑市基准价（稀有才用，默认 80）", "price", e.price == null ? "" : e.price);
+      h += field("黑市基准价（默认 80）", "price", e.price == null ? "" : e.price, { hidden: e.rarity !== "rare" });
     }
-    h += field("一句话简介（界面显示，对方喝下时也用它描述）", "flavor", e.flavor || "", { full: true });
+    h += field("一句话简介（界面显示，喝下时也用它描述）", "flavor", e.flavor || "", { full: true });
     h += field("她喝下后怎么说话（第二人称，改风格必填）", "prompt", e.prompt || "", { full: true, area: true, ph: "你喝下……，说话变得……" });
     h += '</div><details style="margin-top:10px"><summary class="note" style="cursor:pointer">更多设置（一般不用动）</summary><div class="form" style="margin-top:8px">';
     h += field("id（留空自动生成，保存后不能改）", "id", e.id || "", { readonly: !e._new, ph: "比如 moon_tequila" });
@@ -289,7 +401,7 @@
   // ---------- 黑市与背包 ----------
   function viewMarket() {
     var d = S.data, l = d.limits;
-    var html = '<div class="note" style="margin-bottom:10px">黑市与背包已开启：麦麦会自己去黑市买酒、放进背包，并偶尔手滑用上，随机获得不同酒的效果；稀有酒只能这样得到。想关掉，在插件配置里关闭「黑市与背包」。</div><div class="grid2"><div class="card"><h2>今天的货架' + (d.shelf_day ? "（" + esc(d.shelf_day) + "）" : "") + "</h2>";
+    var html = '<div class="note" style="margin-bottom:10px">黑市与背包已开启：麦麦会自己去黑市买酒、放进背包，并偶尔手滑用上，随机获得不同酒的效果；她自己的稀有酒只从背包里拿（对局和随机小酌除外）。想关掉，在插件配置里关闭「黑市与背包」。</div><div class="grid2"><div class="card"><h2>今天的货架' + (d.shelf_day ? "（" + esc(d.shelf_day) + "）" : "") + "</h2>";
     html += d.shelf.length ? d.shelf.map(function (s) {
       var it = byId(s.id) || {};
       return '<div class="row"><span class="emoji">' + esc(s.emoji) + "</span><b>" + esc(s.name) + "</b>" + badge(s.price + " 元", "rare")
@@ -309,33 +421,42 @@
   }
 
   // ---------- 对局 ----------
+  function capacityCard() {
+    var c = S.data.capacity;
+    var h = '<div class="card" style="margin-bottom:14px"><h2>酒量（醉度上限）</h2><div class="row"><label>默认值 <input id="capbase" type="number" min="50" max="500" step="10" value="' + c.base + '" style="width:90px"></label>'
+      + '<label><input id="capgrow" type="checkbox"' + (c.grow ? " checked" : "") + '> 越喝越能喝</label>'
+      + '<button class="btn primary" data-act="capacity">保存</button></div>'
+      + '<div class="note">开启后每打完一局酒量 +10，最多到默认的两倍；超过 3 天没打，每天回落 10，直到默认值。下一局生效。</div>';
+    if (c.grow) h += '<div class="meta" style="margin-top:8px"><span>她现在 <b>' + c.her + "</b></span>"
+      + c.players.map(function (p) { return "<span>" + esc(p.name) + " <b>" + p.cap + "</b></span>"; }).join("") + "</div>";
+    return h + "</div>";
+  }
+  function mixCard() {
+    var total = S.data.mix.reduce(function (n, m) { return n + m.share; }, 0) || 1;
+    return '<div class="card" style="margin-bottom:14px"><h2>出酒比例</h2><div class="row">' + S.data.mix.map(function (m, i) {
+      return "<label>" + esc(m.name) + ' <input id="capmix' + i + '" data-mix="' + esc(m.name) + '" type="number" min="0" max="100" step="5" value="' + m.share
+        + '" style="width:76px"> <span class="meta">约 ' + Math.round(m.share / total * 100) + "%</span></label>";
+    }).join("") + '</div><div class="row" style="margin-top:8px"><button class="btn primary" data-act="mix">保存</button><button class="btn" data-act="mixreset">恢复默认</button></div>'
+      + '<div class="note">数字是相对权重，填 0 表示这类尽量不出。每回合先定几杯烈酒，再按比例挑分类。下一局生效。</div></div>';
+  }
+  function historyCard() {
+    var list = S.data.history || [], res = { you: "你赢", her: "她赢", tie: "平局", quit: "中途结束" };
+    var h = '<div class="card" style="margin-bottom:14px"><h2>对局记录</h2>';
+    if (!list.length) return h + '<div class="empty">打完一局后，记录会出现在这里。</div></div>';
+    h += list.map(function (g, i) {
+      return '<details data-game="' + esc(g.at + i) + '"' + (S.open === g.at + i ? " open" : "") + '><summary style="cursor:pointer;padding:5px 0">' + esc(g.at.replace("T", " ").slice(5, 16))
+        + "　<b>" + res[g.result] + "</b>　" + g.rounds.length + " 回合　你 " + g.you + "/" + g.cap_you + "，她 " + g.her + "/" + g.cap_her + "　" + badge(g.label) + "</summary>"
+        + '<ul class="log" style="padding:4px 0 8px 18px">' + g.rounds.map(function (r) {
+          return "<li>第 " + r.round + " 回合：你喝了 " + esc(r.you.join("、")) + "；她喝了 " + esc(r.her.join("、")) + "</li>";
+        }).join("") + "</ul></details>";
+    }).join("");
+    return h + "</div>";
+  }
   function viewGame() {
-    var g = S.data.game || {}, h = '<div class="grid2"><div class="card"><h2>酒诡对局</h2><div class="note">这里开的局和“我喝”只在界面里生效，不进任何聊天。</div>';
-    if (!g.active) {
-      h += '<div class="note">' + esc(g.result ? "上一局结果：" + ({ you: "你赢了", her: "她赢了", tie: "平局" }[g.result] || "") : g.text) + "</div>"
-        + '<div class="row" style="margin-top:10px"><button class="btn primary" data-act="game" data-a="开局" data-g="">开一局</button></div>';
-    } else {
-      h += '<div class="meta"><span>第 ' + g.round + " 回合</span>" + badge("上限 " + g.cap) + badge("桌上 " + g.strong + " 杯烈酒", "abv") + "</div>";
-      h += '<div class="meta"><span>你的醉度 <b>' + g.you + '</b></span></div><div class="bar"><i style="width:' + Math.min(100, g.you / g.cap * 100) + '%"></i></div>';
-      h += '<div class="meta"><span>她的醉度 <b>' + g.her + '</b></span></div><div class="bar wine"><i style="width:' + Math.min(100, g.her / g.cap * 100) + '%"></i></div>';
-      h += "<div>你的手牌：" + (g.hand.length ? g.hand.map(esc).join("、") : "无") + "</div>";
-      if (g.seen.length) h += '<div class="note">已查验：' + g.seen.map(function (s) { return s.cup + "号杯 " + esc(s.name) + " " + s.abv + "度"; }).join("；") + "</div>";
-      h += '<div class="row" style="margin-top:10px">' + [1, 2, 3].map(function (n) {
-        return '<button class="btn primary" data-act="game" data-a="选杯" data-g="' + n + '">喝 ' + n + " 号杯</button>"; }).join("");
-      if (g.double) h += '<button class="btn" data-act="game" data-a="选杯" data-g="12">双杯 1+2</button><button class="btn" data-act="game" data-a="选杯" data-g="13">双杯 1+3</button><button class="btn" data-act="game" data-a="选杯" data-g="23">双杯 2+3</button>';
-      h += "</div>";
-      if (g.hand.indexOf("查验") >= 0) h += '<div class="row" style="margin-top:8px">' + [1, 2, 3].map(function (n) {
-        return '<button class="btn small" data-act="game" data-a="出牌" data-g="查验 ' + n + '">查验 ' + n + " 号</button>"; }).join("") + "</div>";
-      var extra = ["冷静", "双杯"].filter(function (c) { return g.hand.indexOf(c) >= 0; });
-      if (extra.length) h += '<div class="row" style="margin-top:8px">' + extra.map(function (c) {
-        return '<button class="btn small" data-act="game" data-a="出牌" data-g="' + c + '">出「' + c + "」</button>"; }).join("") + "</div>";
-      h += '<div class="row" style="margin-top:10px"><button class="btn small danger" data-act="game" data-a="结束" data-g="">认输结束</button></div>';
-    }
-    h += "</div>";
-    h += '<div class="card"><h2>玩法</h2><div class="note">每回合 3 杯盲盖（只知道有几杯烈酒），你和她各盲选一杯喝，酒的度数加进醉度，先到上限的人吐了、判输；每喝一杯抽一张卡：<br>'
-      + "查验：偷看一杯的度数；双杯：这回合多喝一杯；冷静：醉度 -15。<br>聊天里也能玩：对她说“开一局”“我选 2 号杯”。她的手牌你看不到。</div>";
-    if (S.gameMsg) h += '<div class="preview">' + esc(S.gameMsg) + "</div>";
-    return h + "</div></div>";
+    var h = stage(table()) + historyCard() + mixCard() + capacityCard();
+    h += '<div class="card"><h2>玩法</h2><div class="note">每回合 3 杯盲盖，只知道有几杯烈酒。你和她各盲选一杯，度数加进醉度，先到上限的人吐了、判输。每喝一杯抽一张卡。<br>'
+      + "聊天里问“战绩”能看记录。聊天里说“开一局”“我喝 2 号”“查验 2”就能玩，面板会发到聊天里。这个页面上的聊天桌只能看，练习桌可以直接点。</div>";
+    return h + "</div>";
   }
 
   // ---------- 导入导出 ----------
@@ -373,14 +494,20 @@
     if (ev.target.id === "q") { S.q = ev.target.value; render(); }
   });
   document.addEventListener("change", function (ev) {
+    if (/^cap/.test(ev.target.id) || ev.target.hasAttribute("data-mix")) S.dirty = true;
+    if (/^sip/.test(ev.target.id) || ev.target.hasAttribute("data-sip")) sipDraft();
     if (ev.target.id === "rare") { S.rare = ev.target.value; render(); }
+    if (ev.target.getAttribute("data-f") === "rarity") {
+      var price = document.querySelector('[data-f="price"]');
+      if (price) price.parentNode.style.display = ev.target.value === "rare" ? "" : "none";
+    }
   });
   document.addEventListener("click", function (ev) {
     var el = ev.target.closest("[data-act]");
     if (!el) return;
     if (el.getAttribute("data-act") !== "menu_reset" && S.confirmReset) S.confirmReset = false;
     var act = el.getAttribute("data-act"), id = el.getAttribute("data-id"), v = el.getAttribute("data-v");
-    if (act === "tab") { S.tab = v; render(); }
+    if (act === "tab") { S.dirty = false; S.tab = v; render(); }
     else if (act === "refresh") { load().then(function () { toast("已刷新"); }); }
     else if (act === "cat") { S.cat = v; render(); }
     else if (act === "new") { S.editing = { _new: true, rarity: "common", effect: "style", minutes: 8, category: "怪药水" }; S.tab = "menu"; render(); window.scrollTo(0, 0); }
@@ -403,10 +530,35 @@
         S.preview = r.preview || ""; toast(r.message || "完成"); return load();
       }).catch(fail);
     }
-    else if (act === "game") {
-      call("action", "game", { action: el.getAttribute("data-a"), arg: el.getAttribute("data-g") || "" }).then(function (r) {
-        S.gameMsg = r.message || ""; return load();
-      }).catch(fail);
+    else if (act === "sip") {
+      sipDraft();
+      call("action", "sip", { sip_json: JSON.stringify(S.sip) }).then(function (r) { S.sip = null; toast(r.message); return load(); }).catch(fail);
+    }
+    else if (act === "capacity") {
+      S.dirty = false;
+      call("action", "capacity", { base: Math.round(Number($("capbase").value) || 150), grow: $("capgrow").checked ? "on" : "off" })
+        .then(function (r) { toast(r.message); return load(); }).catch(fail);
+    }
+    else if (act === "mix" || act === "mixreset") {
+      S.dirty = false;
+      var mix = {};
+      if (act === "mix") Array.prototype.forEach.call(document.querySelectorAll("[data-mix]"), function (el) { mix[el.getAttribute("data-mix")] = Math.round(Number(el.value) || 0); });
+      call("action", "mix", { mix_json: JSON.stringify(mix) }).then(function (r) { toast(r.message); return load(); }).catch(fail);
+    }
+    else if (act === "table") { S.table = v; S.picks = []; S.peek = false; render(); }
+    else if (act === "game") { gameAction(el.getAttribute("data-a"), el.getAttribute("data-g") || ""); }
+    else if (act === "card") {
+      var card = el.getAttribute("data-v");
+      if (card === "查验") { S.peek = !S.peek; S.picks = []; render(); }
+      else gameAction("出牌", card);
+    }
+    else if (act === "pick") {
+      var n = Number(el.getAttribute("data-n"));
+      if (S.peek) { S.peek = false; gameAction("出牌", "查验 " + n); return; }
+      var at = S.picks.indexOf(n);
+      if (at >= 0) S.picks.splice(at, 1); else S.picks.push(n);
+      if (S.picks.length >= (table().game.double ? 2 : 1)) { var arg = S.picks.join(""); S.picks = []; gameAction("选杯", arg); }
+      else render();
     }
     else if (act === "menu_reset") {
       if (!S.confirmReset) { S.confirmReset = true; render(); return; }
@@ -431,9 +583,21 @@
     }
   });
 
+  function gameAction(action, arg) {
+    call("action", "game", { action: action, arg: arg }).then(load).catch(fail);
+  }
+
   function syncTheme(ctx) {
     try { if (ctx && ctx.theme) document.documentElement.classList.toggle("dark", ctx.theme === "dark"); } catch (e) { /* 主题缺失不阻断 */ }
   }
+  document.addEventListener("toggle", function (ev) {  // 自动刷新时别把展开的记录合上
+    var d = ev.target.getAttribute && ev.target.getAttribute("data-game");
+    if (d) S.open = ev.target.open ? d : S.open === d ? "" : S.open;
+  }, true);
+  setInterval(function () {
+    var typing = document.activeElement && /^(cap|sip)/.test(document.activeElement.id);
+    if (S.data && (S.tab === "overview" || S.tab === "game") && !S.picks.length && !S.peek && !typing && !S.dirty && !document.hidden) load();
+  }, 5000);
   if (!window.maibot) {
     $("view").innerHTML = '<div class="warnbox">桥未注入（window.maibot 不存在），请完全刷新 WebUI 页面后重进。</div>';
   } else {

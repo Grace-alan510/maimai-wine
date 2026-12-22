@@ -13,6 +13,7 @@ from typing import Any
 
 from maibot_sdk import API
 
+from . import board
 from . import game as dgame
 from . import logic
 
@@ -52,6 +53,71 @@ class WebUIApiMixin:
                 "double": bool(game.get("double", {}).get("you"))}
         view["text"] = dgame.status(game, menu)
         return view
+
+    def _tables(self, state: dict[str, Any], menu: dict[str, logic.Item], now: float) -> list[dict[str, Any]]:
+        """每一桌酒局（对方视角）：聊天里的在前（打着局的最前），界面练习桌在最后。页面只给本机管理者看。"""
+        chats = []
+        for sid, slot in state.get("sessions", {}).items():
+            if sid == WEBUI_SID:
+                continue
+            view = board.view(logic.load_state(self._state_path, sid), menu, now)
+            chats.append({"key": sid, "name": slot.get("label") or "私聊", "playable": False, **view})
+        chats.sort(key=lambda t: not (t["game"] and t["game"]["active"]))
+        mine = board.view(logic.load_state(self._state_path, WEBUI_SID), menu, now)
+        return chats + [{"key": WEBUI_SID, "name": "界面练习桌", "playable": True, **mine}]
+
+    def _capacity_view(self, state: dict[str, Any], now: float) -> dict[str, Any]:
+        base, grow = dgame.capacity(state)
+        rows = [{"name": slot.get("label") or "私聊", "cap": dgame.caps_for(logic.load_state(self._state_path, sid), now)[0]}
+                for sid, slot in state.get("sessions", {}).items() if sid != WEBUI_SID]
+        return {"base": base, "grow": grow, "her": dgame.caps_for(state, now)[1], "players": rows}
+
+    @API("webui_sip", description="WebUI：设置她说话时随机喝酒的开关、概率和类别", version="1")
+    async def webui_sip(self, sip_json: str = "", **kwargs: Any) -> dict[str, Any]:
+        every = {i.get("category", "") for i in self.menu().values()}
+        try:
+            raw = json.loads(sip_json)
+            on = bool(raw.get("on"))
+            chance = round(float(raw.get("chance")), 2)
+            cats = [str(c) for c in raw.get("cats") or [] if str(c) in every]
+        except (ValueError, TypeError, AttributeError):
+            return self._fail("设置内容不对")
+        if not logic.SIP_MIN <= chance <= 100:
+            return self._fail("概率要在 0.01 到 100 之间")
+        if on and not cats:
+            return self._fail("至少开一个类别")
+        state = logic.load_state(self._state_path)
+        state["sip"] = {"on": on, "chance": chance, "cats": None if set(cats) == every else cats}
+        logic.save_state(self._state_path, state)
+        return {"ok": True, "message": f"已开启：每次开口 {chance:g}% 喝一口" if on else "已关闭随机小酌"}
+
+    @API("webui_capacity", description="WebUI：设置酒量（醉度上限）和是否随对局成长", version="1")
+    async def webui_capacity(self, base: int = dgame.CAP, grow: str = "off", **kwargs: Any) -> dict[str, Any]:
+        state = logic.load_state(self._state_path)
+        state["capacity"] = {"base": min(500, max(50, int(base))), "grow": grow == "on"}
+        if not state["capacity"]["grow"]:  # 关掉成长就回到默认
+            state.pop("her_tol", None)
+            for slot in state["sessions"].values():
+                slot.pop("tol", None)
+        logic.save_state(self._state_path, state)
+        return {"ok": True, "message": f"酒量已设为 {state['capacity']['base']}，下一局生效"}
+
+    @API("webui_mix", description="WebUI：设置对局里各类酒出现的比例", version="1")
+    async def webui_mix(self, mix_json: str = "", **kwargs: Any) -> dict[str, Any]:
+        try:
+            raw = json.loads(mix_json)
+            mix = {str(k): min(100, max(0, int(v))) for k, v in raw.items()}
+        except (ValueError, TypeError, AttributeError):
+            return self._fail("比例要填 0~100 的整数")
+        if mix and not any(mix.values()):
+            return self._fail("至少有一类要大于 0")
+        state = logic.load_state(self._state_path)
+        if mix:
+            state["mix"] = mix
+        else:
+            state.pop("mix", None)  # 空对象 = 恢复默认
+        logic.save_state(self._state_path, state)
+        return {"ok": True, "message": "出酒比例已保存，下一局生效" if mix else "已恢复默认比例"}
 
     @API("webui_game", description="WebUI：酒诡对局（开局 / 选杯 / 出牌 / 结束）", version="1")
     async def webui_game(self, action: str = "状态", arg: str = "", **kwargs: Any) -> dict[str, Any]:
@@ -97,7 +163,13 @@ class WebUIApiMixin:
             "accident": {"enabled": self.config.accident.enabled, "min_gap_hours": self.config.accident.min_gap_hours,
                          "mean_hours": self.config.accident.mean_hours},
             "game": self._game_view(state, menu),
-            "features": {"market": self.config.market.enabled, "body": self.config.body.link_enabled},
+            "tables": self._tables(state, menu, now),
+            "art": {str(n): [board.bottle(n), board.bottle(n, True)] for n in (1, 2, 3)},
+            "history": state.get("history", [])[-30:][::-1],
+            "capacity": self._capacity_view(state, now),
+            "sip": logic.sip_setting(state, menu),
+            "mix": [{"name": c, "share": v} for c, v in dgame.mix_of(state, menu).items()],
+            "features": {"market": self.market_on(), "body": self.config.body.link_enabled},
             "categories": sorted({i.get("category", "") for i in menu.values()}),
         }
 
@@ -111,6 +183,12 @@ class WebUIApiMixin:
                 raw["id"] = "my_" + uuid.uuid4().hex[:8]
             if raw.get("rarity") == "rare" and not raw.get("price"):
                 raw["price"] = 80
+            try:
+                builtin_ids = set(logic.load_builtin(self._menu_path))
+            except Exception:  # noqa: BLE001
+                builtin_ids = set()
+            if raw["id"] not in builtin_ids:  # 自定义项的图标跟着分类走，不让手填
+                raw.pop("emoji", None)
             item = logic.validate_item(raw)
         except (ValueError, TypeError) as exc:
             return self._fail(str(exc))

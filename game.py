@@ -11,7 +11,12 @@ import random
 
 from . import logic
 
-CAP = 70
+CAP = 150                # 默认酒量（醉度上限），页面上可改
+MIX = {"酒馆常备": 80, "七宗罪特调": 15, "怪药水": 5}   # 各类酒出现的默认比例，页面上可改
+MIX_OTHER = 5            # 自己新建分类的默认比例
+GROW_STEP = 10           # 打完一局酒量 +10，最多涨到默认的两倍
+IDLE_DAYS = 3            # 超过几天没打局开始回落
+DECAY_PER_DAY = 10       # 回落速度
 HAND_MAX = 3
 CARDS = ("查验", "双杯", "冷静")
 CARD_WEIGHTS = (70, 20, 10)
@@ -26,6 +31,46 @@ def _pool(menu):
     return weak, strong
 
 
+def capacity(state):
+    """页面上设的酒量和成长开关。"""
+    c = state.get("capacity") or {}
+    return int(c.get("base") or CAP), bool(c.get("grow"))
+
+
+def mix_of(state, menu):
+    """酒单里每个带度数的分类现在的出现比例。"""
+    saved = state.get("mix") or {}
+    cats = dict.fromkeys(i.get("category", "") for i in menu.values() if i.abv > 0)
+    return {c: int(saved.get(c, MIX.get(c, MIX_OTHER))) for c in cats}
+
+
+def bonus(tol, now_ts):
+    """练出来的那部分酒量，太久不喝会回落到 0。"""
+    if not tol:
+        return 0
+    idle = (now_ts - tol["t"]) / 86400 - IDLE_DAYS
+    return max(0, round(tol["v"] - max(0.0, idle) * DECAY_PER_DAY))
+
+
+def caps_for(state, now_ts):
+    """(对方的酒量, 她的酒量)。"""
+    base, grow = capacity(state)
+    if not grow:
+        return base, base
+    return tuple(base + min(base, bonus(state.get(k), now_ts)) for k in ("tol", "her_tol"))
+
+
+def grow_after_game(state, now_ts):
+    base, grow = capacity(state)
+    if grow:
+        for k in ("tol", "her_tol"):
+            state[k] = {"v": min(base, bonus(state.get(k), now_ts) + GROW_STEP), "t": now_ts}
+
+
+def caps(game):
+    return game.get("caps") or {"you": game["cap"], "her": game["cap"]}
+
+
 def deal(game, menu, rng):
     """发一轮 3 杯盲盖。"""
     weak, strong = _pool(menu)
@@ -33,7 +78,18 @@ def deal(game, menu, rng):
     n_strong = rng.choices(counts, weights=weights)[0] if strong else 0
     if not weak:
         n_strong = 3
-    cups = [rng.choice(strong)["id"] for _ in range(n_strong)] + [rng.choice(weak)["id"] for _ in range(3 - n_strong)]
+    mix = game.get("mix") or MIX
+
+    def pour(pool):  # 先按比例抽分类，再在分类里随便挑一种
+        cats = {}
+        for item in pool:
+            cats.setdefault(item.get("category", ""), []).append(item)
+        shares = [max(0, mix.get(c, MIX_OTHER)) for c in cats]
+        names = list(cats)
+        cat = rng.choices(names, weights=shares)[0] if any(shares) else rng.choice(names)
+        return rng.choice(cats[cat])["id"]
+
+    cups = [pour(strong) for _ in range(n_strong)] + [pour(weak) for _ in range(3 - n_strong)]
     rng.shuffle(cups)
     game["cups"] = cups
     game["seen"] = []          # 对方这一轮查验过的杯号（1~3）
@@ -41,24 +97,39 @@ def deal(game, menu, rng):
     game["double"] = {"you": False, "her": False}
 
 
-def new_game(menu, rng=None, cap=CAP):
+def new_game(menu, rng=None, cap=CAP, her_cap=None, mix=None):
     rng = rng or random
-    game = {"active": True, "round": 1, "cap": cap, "you": 0.0, "her": 0.0,
+    game = {"active": True, "round": 1, "cap": cap, "caps": {"you": cap, "her": her_cap or cap}, "mix": mix, "you": 0.0, "her": 0.0,
             "hand": {"you": [], "her": []}, "history": []}
     deal(game, menu, rng)
     return game
 
 
 def _strong_count(game, menu):
-    return sum(1 for c in game["cups"] if menu[c].abv >= STRONG_ABV)
+    return sum(1 for c in game["cups"] if c in menu and menu[c].abv >= STRONG_ABV)
+
+
+def missing_cups(game, menu):
+    """桌上有没有被隐藏、删掉的酒。"""
+    return bool(game and game.get("active")) and any(c not in menu for c in game["cups"])
+
+
+def refill(game, menu, rng=None):
+    """桌上的酒被撤下时重新发这一轮；酒单里没有带度数的酒了就结束这局。"""
+    if not any(_pool(menu)):
+        game["active"] = False
+    else:
+        deal(game, menu, rng or random)
 
 
 def status(game, menu):
     if not game or not game.get("active"):
         return "现在没有进行中的酒诡对局。"
+    if missing_cups(game, menu):
+        return "桌上有酒从酒单里撤下了，点“状态”或在聊天里问一句会换一轮新的。"
     cups = game["cups"]
     seen = "；".join(f"{n}号杯是「{menu[cups[n - 1]]["name"]}」{menu[cups[n - 1]].abv:g}度" for n in game["seen"])
-    return (f"酒诡对局第 {game['round']} 回合，醉度上限 {game['cap']}：对方 {game['you']:.0f}，你 {game['her']:.0f}。"
+    return (f"酒诡对局第 {game['round']} 回合：对方醉度 {game['you']:.0f}/{caps(game)['you']}，你 {game['her']:.0f}/{caps(game)['her']}。"
             f"桌上 3 杯盲盖（1/2/3 号），其中 {_strong_count(game, menu)} 杯是烈酒（≥{STRONG_ABV}度）。"
             f"对方手牌：{'、'.join(game['hand']['you']) or '无'}；你的手牌：{'、'.join(game['hand']['her']) or '无'}。"
             + (f"对方已查验：{seen}。" if seen else ""))
@@ -70,9 +141,10 @@ def _draw(game, who, item, rng, lines):
     name = "对方" if who == "you" else "你"
     if len(hand) >= HAND_MAX:
         lines.append(f"{name}抽到「{card}」，但手牌满了，作废。")
-    else:
-        hand.append(card)
-        lines.append(f"{name}抽到一张「{card}」卡。")
+        return ""
+    hand.append(card)
+    lines.append(f"{name}抽到一张「{card}」卡。")
+    return card
 
 
 def play_card(game, menu, card, cup=0, rng=None):
@@ -103,7 +175,7 @@ def play_card(game, menu, card, cup=0, rng=None):
 def _her_cards(game, menu, rng, lines):
     """她的出牌：醉得厉害就冷静，清醒时爱赌双杯，有查验就偷看。"""
     hand = game["hand"]["her"]
-    if "冷静" in hand and game["her"] >= game["cap"] * 0.6:
+    if "冷静" in hand and game["her"] >= caps(game)["her"] * 0.6:
         hand.remove("冷静")
         game["her"] = max(0.0, game["her"] - CALM)
         lines.append(f"你打出「冷静」，醉度降到 {game['her']:.0f}。")
@@ -111,7 +183,7 @@ def _her_cards(game, menu, rng, lines):
         hand.remove("查验")
         game["her_seen"] = [rng.randint(1, 3)]
         lines.append("你偷偷查验了一杯。")
-    if "双杯" in hand and game["her"] < game["cap"] * 0.3:
+    if "双杯" in hand and game["her"] < caps(game)["her"] * 0.3:
         hand.remove("双杯")
         game["double"]["her"] = True
         lines.append("你打出「双杯」，准备多喝一杯。")
@@ -143,6 +215,7 @@ def choose(game, menu, picks, rng=None):
     n_her = min(2 if game["double"]["her"] else 1, len(free))
     her_picks = _her_pick(game, menu, free, rng, n_her)
     drunk = {"you": [], "her": []}
+    last = {"round": game["round"], "you": [], "her": []}  # 给游戏面板看的开杯记录
     for who, chosen in (("you", picks), ("her", her_picks)):
         for c in chosen:
             it = menu[game["cups"][c - 1]]
@@ -150,8 +223,10 @@ def choose(game, menu, picks, rng=None):
             drunk[who].append(it["id"])
             name = "对方" if who == "you" else "你"
             lines.append(f"{name}喝了{c}号杯：「{it["name"]}」{it.abv:g}度，醉度 {game[who]:.0f}。")
-            _draw(game, who, it, rng, lines)
-    out_you, out_her = game["you"] >= game["cap"], game["her"] >= game["cap"]
+            last[who].append({"cup": c, "id": it["id"], "card": _draw(game, who, it, rng, lines)})
+    game["last"] = last
+    game.setdefault("history", []).append(last)
+    out_you, out_her = game["you"] >= caps(game)["you"], game["her"] >= caps(game)["her"]
     over = out_you or out_her
     if over:
         if out_you and out_her:
@@ -166,5 +241,5 @@ def choose(game, menu, picks, rng=None):
     else:
         game["round"] += 1
         deal(game, menu, rng)
-        lines.append("下一回合开始，又上了 3 杯盲盖。")
+        lines.append(f"第 {game['round']} 回合开始，又上了 3 杯盲盖，其中 {_strong_count(game, menu)} 杯是烈酒。")
     return " ".join(lines), (drunk["you"], drunk["her"]), over

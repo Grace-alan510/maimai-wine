@@ -192,6 +192,41 @@ class PluginTests(unittest.TestCase):
         later = time.time() + 5 * 60
         self.assertEqual(logic.active_effects(state, later), [])
 
+    def test_soothe_removes_one_effect(self):
+        now, state = time.time(), logic.load_state(Path("no-such-state.json"))
+        soothe = logic.Item(logic.validate_item({"id": "s", "name": "胃药", "effect": "soothe"}))
+        self.assertEqual(logic.apply_item(state, soothe, now, "user")[0], "nothing")
+        logic.apply_item(state, MENU["chili"], now, "user")
+        logic.apply_item(state, MENU["coffee"], now, "user")
+        self.assertEqual(logic.apply_item(state, soothe, now, "user")[0], "soothed")
+        self.assertEqual(len(state["effects"]), 1)
+
+    def test_random_sip_is_off_by_default_and_obeys_setting(self):
+        p, _ = self.make()
+        hook = lambda: self.run_(p.on_replyer_before_request(extra_prompt="", session_id="s1"))
+        self.assertNotIn("modified_kwargs", hook())
+        self.assertFalse(self.run_(p.webui_sip(sip_json='{"on":true,"chance":100,"cats":[]}'))["ok"])
+        self.assertTrue(self.run_(p.webui_sip(sip_json='{"on":true,"chance":100,"cats":["日常小食"]}'))["ok"])
+        self.assertIn("顺手喝了「", hook()["modified_kwargs"]["extra_prompt"])
+
+    def test_sip_defaults_to_all_categories_and_tiny_chance(self):
+        p, _ = self.make()
+        import json
+        cats = self.run_(p.webui_overview())["sip"]["cats"]
+        self.assertEqual(cats, self.run_(p.webui_overview())["categories"])
+        self.assertTrue(self.run_(p.webui_sip(sip_json=json.dumps({"on": True, "chance": 0.01, "cats": cats})))["ok"])
+        self.assertEqual(self.run_(p.webui_overview())["sip"]["chance"], 0.01)
+        self.assertFalse(self.run_(p.webui_sip(sip_json='{"on":false,"chance":0.001}'))["ok"])
+
+    def test_hidden_drink_on_table_does_not_break(self):
+        p, _ = self.make()
+        self.run_(p.webui_game(action="开局"))
+        cup = logic.load_state(p._state_path, "webui")["game"]["cups"][0]
+        self.run_(p.webui_item_reset(item_id=cup))
+        self.assertTrue(self.run_(p.webui_overview())["ok"])
+        self.run_(p.webui_game(action="状态"))
+        self.assertNotIn(cup, logic.load_state(p._state_path, "webui")["game"]["cups"])
+
     def test_effects_survive_restart(self):
         p, _ = self.make()
         self.run_(p.handle_feed_item(item="咖啡"))
@@ -321,10 +356,10 @@ class DrinksTests(unittest.TestCase):
     def run_(self, coro):
         return asyncio.run(coro)
 
-    def test_seven_sins_exist_and_are_rare_with_real_alcohol(self):
+    def test_seven_sins_exist_and_are_rare(self):
         sins = [i for i in MENU.values() if i["category"] == "七宗罪特调"]
         self.assertEqual(len(sins), 7)
-        self.assertTrue(all(i.rare and i.abv > 0 and i.get("food") for i in sins))
+        self.assertTrue(all(i.rare and i.get("food") for i in sins))  # 有的特调是无酒精的（柠檬水、可乐）
 
     def test_user_state_is_isolated_per_session(self):
         p, _ = self.make()
@@ -350,6 +385,100 @@ class DrinksTests(unittest.TestCase):
         self.assertEqual(state["user_effects"], [])
         self.assertTrue(state["game"]["active"])
 
+    def test_game_board_is_sent_to_the_player(self):
+        p, _ = self.make()
+        sent = []
+
+        class Render:
+            async def html2png(self, html, **kw):
+                sent.append(("html", html))
+                return {"image_base64": "PNG"}
+
+        class Send:
+            async def image(self, data, stream_id):
+                sent.append(("image", stream_id))
+                return True
+
+            async def text(self, text, stream_id):
+                sent.append(("text", text))
+                return True
+
+        p._ctx_override.render, p._ctx_override.send = Render(), Send()
+        out = self.run_(p.handle_drink_game(action="开局", stream_id="a", user_id="123456"))["content"]
+        self.assertIn("面板已经发给对方", out)
+        self.assertEqual(sent[-1], ("image", "a"))
+        self.assertIn("ROUND 1", sent[0][1])
+        out = self.run_(p.handle_drink_game(action="选杯", arg="1", stream_id="a"))["content"]
+        state = logic.load_state(p._state_path, "a")
+        drunk = p.menu()[state["game"]["last"]["you"][0]["id"]]
+        html = sent[-2][1]
+        self.assertIn(drunk.shown[len(drunk.get("emoji", "")):], html)
+        self.assertIn("你的手牌" if state["game"]["active"] else "吐", html)
+        self.assertEqual(state["sessions"]["a"]["label"], "私聊 …3456")
+
+        class Broken:
+            async def html2png(self, html, **kw):
+                raise RuntimeError("没有浏览器")
+
+        p._ctx_override.render = Broken()
+        self.run_(p.handle_drink_game(action="状态", stream_id="a"))
+        self.assertEqual(sent[-1][0], "text")
+        self.assertIn("醉度", sent[-1][1])
+        del p._ctx_override.send
+        out = self.run_(p.handle_feed_item(item="白酒", who="我", stream_id="a"))["content"]
+        self.assertIn("对方看不到", out)
+
+    def test_board_hides_unseen_cups(self):
+        from feeditems import board, game
+        menu = self.make()[0].menu()
+        state = logic.load_state(self.base / "none.json", "a")
+        state["game"] = game.new_game(menu, random.Random(1))
+        data = board.view(state, menu, time.time())
+        for cup in state["game"]["cups"]:
+            self.assertNotIn(menu[cup]["name"], board.html(data) + board.text(data))
+
+    def test_mix_controls_which_categories_appear(self):
+        from feeditems import game
+        p, _ = self.make()
+        menu = p.menu()
+        rng = random.Random(1)
+
+        def share(mix):
+            cups = [c for _ in range(400) for c in game.new_game(menu, rng, mix=mix)["cups"]]
+            return sum(menu[c]["category"] == "七宗罪特调" for c in cups) / len(cups)
+
+        self.assertLess(share(None), 0.25)
+        self.assertEqual(share({"酒馆常备": 100, "七宗罪特调": 0, "怪药水": 0}), 0)
+        self.assertGreater(share({"酒馆常备": 0, "七宗罪特调": 100, "怪药水": 0}), 0.99)
+        self.assertTrue(self.run_(p.webui_mix(mix_json='{"七宗罪特调": 60, "酒馆常备": 40}'))["ok"])
+        self.assertIn({"name": "七宗罪特调", "share": 60}, self.run_(p.webui_overview())["mix"])
+        self.assertFalse(self.run_(p.webui_mix(mix_json='{"酒馆常备": 0}'))["ok"])
+        self.run_(p.webui_mix(mix_json="{}"))
+        self.assertIn({"name": "七宗罪特调", "share": 15}, self.run_(p.webui_overview())["mix"])
+
+    def test_history_and_capacity_growth(self):
+        from feeditems import game
+        p, _ = self.make()
+        self.run_(p.webui_capacity(base=60, grow="on"))
+        self.run_(p.handle_drink_game(action="开局", stream_id="a"))
+        for _ in range(40):
+            state = logic.load_state(p._state_path, "a")
+            if not state["game"]["active"]:
+                break
+            picks = "12" if state["game"]["double"]["you"] else "1"
+            self.run_(p.handle_drink_game(action="选杯", arg=picks, stream_id="a"))
+        view = self.run_(p.webui_overview())
+        self.assertEqual(view["history"][0]["cap_you"], 60)
+        self.assertEqual(view["capacity"]["her"], 70)
+        self.assertEqual(view["capacity"]["players"][0]["cap"], 70)
+        self.assertIn("战绩（共 1 局）", self.run_(p.handle_drink_game(action="记录", stream_id="a"))["content"])
+        self.assertIn("还没有", self.run_(p.handle_drink_game(action="记录", stream_id="b"))["content"])
+        tol = {"v": 20, "t": time.time() - 4 * 86400}
+        self.assertEqual(game.bonus(tol, time.time()), 10)
+        self.assertEqual(game.bonus(tol, time.time() + 30 * 86400), 0)
+        self.run_(p.webui_capacity(base=200, grow="off"))
+        self.assertEqual(self.run_(p.webui_overview())["capacity"], {"base": 200, "grow": False, "her": 200, "players": view["capacity"]["players"] and [{"name": "私聊", "cap": 200}]})
+
     def test_user_drinks_alone_does_not_touch_her(self):
         p, api = self.make()
         out = self.run_(p.handle_feed_item(item="啤酒", who="我"))
@@ -372,7 +501,7 @@ class DrinksTests(unittest.TestCase):
     def test_user_may_take_rare_but_she_needs_it_in_bag(self):
         p, _ = self.make()
         self.assertIn("对方也喝了", self.run_(p.handle_feed_item(item="TS药水", who="我"))["content"])
-        self.assertIn("黑市才有", self.run_(p.handle_feed_item(item="傲慢·孔雀座", who="她"))["content"])
+        self.assertIn("黑市才有", self.run_(p.handle_feed_item(item="傲慢·百事可口", who="她"))["content"])
         # 一起 + 稀有 + 她没有 → 只有对方喝
         out = self.run_(p.handle_feed_item(item="洗脑循环", who="一起"))
         self.assertIn("对方也喝了", out["content"])
@@ -443,13 +572,13 @@ class DrinksTests(unittest.TestCase):
         logic.save_user_layer(user, {"items": {"moon": {"id": "moon", "name": "月蚀龙舌兰", "rarity": "rare", "price": 200,
                                                          "effect": "style", "prompt": "你喝了月蚀龙舌兰，说话忽明忽暗。"},
                                                 "beer": {"id": "beer", "name": "麦芽啤酒", "abv": 4.5}},
-                                     "disabled": ["lemon"]})
+                                     "disabled": ["mint"]})
         menu = logic.load_menu(ROOT / "menu.toml", user)
         self.assertEqual(menu["moon"]["origin"], "custom")
         self.assertEqual(menu["beer"]["name"], "麦芽啤酒")
         self.assertEqual(menu["beer"]["origin"], "edited")
         self.assertEqual(menu["beer"]["food"], "啤酒")  # 没改的字段沿用内置
-        self.assertNotIn("lemon", menu)
+        self.assertNotIn("mint", menu)
 
     def test_bad_custom_item_is_skipped_not_fatal(self):
         user = self.base / "u.json"
@@ -483,11 +612,11 @@ class DrinksTests(unittest.TestCase):
         self.assertIn("effect", bad["error"])
         self.assertEqual(self.run_(p.webui_item_reset(item_id="moon"))["message"], "已删除")
         self.assertNotIn("moon", p.menu())
-        self.assertIn("隐藏", self.run_(p.webui_item_reset(item_id="lemon"))["message"])
-        self.assertNotIn("lemon", p.menu())
-        self.assertEqual([h["id"] for h in self.run_(p.webui_overview())["hidden"]], ["lemon"])
-        self.assertIn("取消隐藏", self.run_(p.webui_item_reset(item_id="lemon"))["message"])
-        self.assertIn("lemon", p.menu())
+        self.assertIn("隐藏", self.run_(p.webui_item_reset(item_id="mint"))["message"])
+        self.assertNotIn("mint", p.menu())
+        self.assertEqual([h["id"] for h in self.run_(p.webui_overview())["hidden"]], ["mint"])
+        self.assertIn("取消隐藏", self.run_(p.webui_item_reset(item_id="mint"))["message"])
+        self.assertIn("mint", p.menu())
 
     def test_webui_use_bag_clear_and_preview(self):
         p, _ = self.make()
@@ -585,7 +714,7 @@ class GameTests(unittest.TestCase):
         self.assertIn("没有进行中", self.game.status(None, self.menu))
 
     def test_her_calms_down_when_very_drunk(self):
-        g = self.game.new_game(self.menu, random.Random(7))
+        g = self.game.new_game(self.menu, random.Random(7), cap=70)
         g["her"], g["hand"]["her"] = 60.0, ["冷静"]
         lines = []
         self.game._her_cards(g, self.menu, random.Random(1), lines)
@@ -671,12 +800,12 @@ class FeatureTests(unittest.TestCase):
 
     def test_menu_reset_restores_builtin_keeps_custom_and_backs_up(self):
         p, _ = self.make()
-        self.run_(p.webui_item_save(item_json='{"id":"lemon","name":"柠檬","prompt":"你酸到不行。"}'))
+        self.run_(p.webui_item_save(item_json='{"id":"mint","name":"薄荷糖","prompt":"你酸到不行。"}'))
         self.run_(p.webui_item_save(item_json='{"id":"mine","name":"我的酒","prompt":"你很快乐。"}'))
-        self.assertEqual(p.menu()["lemon"]["prompt"], "你酸到不行。")
+        self.assertEqual(p.menu()["mint"]["prompt"], "你酸到不行。")
         out = self.run_(p.webui_menu_reset())
         self.assertTrue(out["ok"])
-        self.assertNotEqual(p.menu()["lemon"]["prompt"], "你酸到不行。")
+        self.assertNotEqual(p.menu()["mint"]["prompt"], "你酸到不行。")
         self.assertIn("mine", p.menu())
         self.assertTrue((self.base / "menu.user.backup.json").exists())
         self.assertIn("没有要还原", self.run_(p.webui_menu_reset())["message"])

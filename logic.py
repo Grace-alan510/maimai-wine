@@ -18,7 +18,8 @@ SHELF_SIZE = 4
 DRUNK_DECAY_PER_HOUR = 12.0   # 对方的醉度每小时自然下降多少
 ABV_TO_DRUNK = 0.6            # 一份酒按 度数×0.6 记醉度（40 度的一杯约 24）
 LEVELS = [(10, "清醒"), (30, "微醺"), (55, "上头"), (80, "烂醉"), (101, "断片")]
-EFFECTS = {"style", "clear", "plain", "purge"}
+EFFECTS = {"style", "clear", "soothe", "plain", "purge"}  # soothe：随机清掉一项
+CATEGORY_EMOJI = {"酒馆常备": "🍺", "七宗罪特调": "🍷", "怪药水": "🧪", "日常小食": "🍡"}  # 没写图标时按分类给
 PURGE_MINUTES = (1, 3)  # 催吐药：先狼狈地吐 1~3 分钟，随后一切清零
 BLACKMARKET = "黑市"
 BLACKMARKET_DESC = "巷子深处的地下集市，卖来路不明的怪药水怪糖果，每天换货。"
@@ -48,6 +49,11 @@ class Item(dict):
     @property
     def purge(self):
         return self.get("effect") == "purge"
+
+    @property
+    def remedy(self):
+        """解效果用的东西，身上没效果时不会自己去用。"""
+        return self.get("effect") in {"clear", "soothe", "purge"}
 
     @property
     def bypass(self):
@@ -80,10 +86,11 @@ def validate_item(raw):
     item["rarity"] = str(raw.get("rarity") or "common").strip()
     item["effect"] = str(raw.get("effect") or "style").strip()
     item["category"] = str(raw.get("category") or "").strip() or ("怪药水" if item["rarity"] == "rare" else "日常小食")
+    item["emoji"] = item["emoji"] or CATEGORY_EMOJI.get(item["category"], "🍸")
     if item["rarity"] not in {"common", "rare"}:
         raise ValueError("rarity 只能是 common 或 rare")
     if item["effect"] not in EFFECTS:
-        raise ValueError("effect 只能是 style、clear、plain 或 purge")
+        raise ValueError("effect 只能是 style、clear、soothe、plain 或 purge")
     for key, low, high in (("abv", 0, 96), ("minutes", 0, 600), ("price", 0, 100000), ("weight", 0, 100),
                            ("portion", 0, 20), ("sober", 0, 100)):
         value = raw.get(key)
@@ -181,7 +188,7 @@ def find_item(menu, text, rare=None):
 
 # ---------- 状态文件 ----------
 
-USER_KEYS = ("user_effects", "user_drunk", "game")  # 对方的状态：按私聊会话分开存
+USER_KEYS = ("user_effects", "user_drunk", "game", "tol")  # 对方的状态：按私聊会话分开存
 
 
 def load_state(path, sid=None):
@@ -199,6 +206,7 @@ def load_state(path, sid=None):
     state["user_effects"] = slot.get("user_effects", [])   # 对方身上的效果（娱乐设定）
     state["user_drunk"] = slot.get("user_drunk", {"v": 0.0, "t": 0.0})
     state["game"] = slot.get("game")
+    state["tol"] = slot.get("tol")
     state["_sid"] = sid
     state.setdefault("done", {})
     state.setdefault("spent", [])
@@ -211,12 +219,15 @@ def save_state(path, state):
     path.parent.mkdir(parents=True, exist_ok=True)
     state["log"] = state["log"][-60:]
     state["done"] = dict(list(state["done"].items())[-300:])
-    out = {k: v for k, v in state.items() if k not in USER_KEYS and k != "_sid"}
+    out = {k: v for k, v in state.items() if k not in USER_KEYS and k not in ("_sid", "_label")}
     sid = state.get("_sid")
     if sid is not None:
         out["sessions"] = state.setdefault("sessions", {})
         slot = {k: state[k] for k in USER_KEYS if state.get(k)}
-        if slot.get("user_effects") or (slot.get("user_drunk") or {}).get("v") or slot.get("game"):
+        if slot.get("user_effects") or (slot.get("user_drunk") or {}).get("v") or slot.get("game") or slot.get("tol"):
+            label = state.get("_label") or (out["sessions"].get(sid) or {}).get("label")
+            if label:
+                slot["label"] = label
             out["sessions"][sid] = slot
         else:
             out["sessions"].pop(sid, None)
@@ -225,7 +236,7 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
-SOURCE_NAMES = {"user": "你请的", "user-self": "你自己喝的", "accident": "她手滑", "self": "她自己用的", "ui": "界面操作"}
+SOURCE_NAMES = {"user": "你请的", "user-self": "你自己喝的", "accident": "她手滑", "self": "她自己用的", "sip": "她说话时顺手喝的", "ui": "界面操作", "game": "对局里喝的"}
 
 
 def note(state, now_ts, text):
@@ -295,6 +306,12 @@ def apply_item(state, item, now_ts, source, scene="", target="her", rng=None):
             state["user_drunk"] = {"v": 0.0, "t": now_ts}
         note(state, now_ts, f"{item.shown} 清除了{who} {count} 个效果（{source}）")
         return ("cleared" if count else "nothing"), count
+    if item.get("effect") == "soothe":
+        if not effects:
+            return "nothing", 0
+        gone = effects.pop((rng or random).randrange(len(effects)))
+        note(state, now_ts, f"{item.shown} 清掉了{who}的「{gone['name']}」（{source}）")
+        return "soothed", gone["name"]
     if item.get("effect") == "plain":
         note(state, now_ts, f"{who}喝了{item.shown}（{source}）")
         return "plain", 0
@@ -341,6 +358,8 @@ def effect_block(effects, now_ts, sid=None):
         left = max(1, int((e["expire_ts"] - now_ts) // 60))
         if e.get("source") == "accident":
             origin = f"你刚才{e.get('scene') or '不小心'}，自己用掉了「{e['name']}」。你清楚这是自己干的，可以自然地吐槽、解释或害羞，但别说是系统或设定。"
+        elif e.get("source") == "sip":
+            origin = f"你说着话顺手喝了「{e['name']}」。"
         elif e.get("source") == "user" and e.get("by") == sid:  # 别的会话里不提是谁给的
             origin = f"对方刚给你吃了「{e['name']}」，你知道自己吃了它。"
         else:
@@ -369,6 +388,30 @@ def user_block(state, now_ts):
     return ("【对方的酒诡状态（和你一起玩的娱乐设定，不是真实的身体状况）】\n" + "\n".join(lines)
             + "\n你可以像酒保或朋友那样接话、调侃、照顾对方，配合这个设定玩；对方实际说的话仍以原文为准，"
               "不要编造对方实际做过的事，也别当成真实的健康问题。")
+
+
+# ---------- 说话时随机小酌 ----------
+
+SIP_CHANCE = 0.5  # 默认每次开口 0.5%
+SIP_MIN = 0.01
+
+
+def sip_setting(state, menu):
+    """cats 是开着的类别；没设过就是全部类别都开。"""
+    s = state.get("sip") or {}
+    every = sorted({i.get("category", "") for i in menu.values()})
+    cats = s.get("cats")
+    return {"on": bool(s.get("on")), "chance": float(s.get("chance") or SIP_CHANCE),
+            "cats": every if cats is None else [c for c in cats if c in every]}
+
+
+def sip_item(state, menu, rng):
+    """这次开口要不要顺手喝一口：开着、掷中概率，才从开着的类别里挑一个。催吐药、酸奶这类解效果的不会被抽到。"""
+    s = sip_setting(state, menu)
+    if not s["on"] or rng.random() >= s["chance"] / 100:
+        return None
+    choices = [i for i in menu.values() if i.get("category", "") in s["cats"] and not i.remedy]
+    return rng.choice(choices) if choices else None
 
 
 # ---------- 黑市货架与采购 ----------
@@ -418,7 +461,7 @@ def accident_due(state, now_ts, gap_hours, mean_hours, interval, rng):
 def accident_item(state, menu, now_ts, rng):
     """挑一个她手滑会用的道具：优先风格道具；清除类（催吐药）只在身上有效果时才会用。"""
     has_effect = bool(active_effects(state, now_ts))
-    choices = [menu[i] for i in state["bag"] if i in menu and (not (menu[i].clear or menu[i].purge) or has_effect)]
+    choices = [menu[i] for i in state["bag"] if i in menu and (not menu[i].remedy or has_effect)]
     return rng.choice(choices) if choices else None
 
 
