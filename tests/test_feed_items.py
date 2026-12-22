@@ -221,11 +221,11 @@ class PluginTests(unittest.TestCase):
     def test_hidden_drink_on_table_does_not_break(self):
         p, _ = self.make()
         self.run_(p.webui_game(action="开局"))
-        cup = logic.load_state(p._state_path, "webui")["game"]["cups"][0]
+        cup = logic.load_state(p._state_path, "webui")["game"]["cups"][0]["id"]
         self.run_(p.webui_item_reset(item_id=cup))
         self.assertTrue(self.run_(p.webui_overview())["ok"])
         self.run_(p.webui_game(action="状态"))
-        self.assertNotIn(cup, logic.load_state(p._state_path, "webui")["game"]["cups"])
+        self.assertNotIn(cup, [c["id"] for c in logic.load_state(p._state_path, "webui")["game"]["cups"]])
 
     def test_effects_survive_restart(self):
         p, _ = self.make()
@@ -413,7 +413,7 @@ class DrinksTests(unittest.TestCase):
         drunk = p.menu()[state["game"]["last"]["you"][0]["id"]]
         html = sent[-2][1]
         self.assertIn(drunk.shown[len(drunk.get("emoji", "")):], html)
-        self.assertIn("你的手牌" if state["game"]["active"] else "吐", html)
+        self.assertIn("回复" if state["game"]["active"] else "吐", html)
         self.assertEqual(state["sessions"]["a"]["label"], "私聊 …3456")
 
         class Broken:
@@ -435,7 +435,7 @@ class DrinksTests(unittest.TestCase):
         state["game"] = game.new_game(menu, random.Random(1))
         data = board.view(state, menu, time.time())
         for cup in state["game"]["cups"]:
-            self.assertNotIn(menu[cup]["name"], board.html(data) + board.text(data))
+            self.assertNotIn(menu[cup["id"]]["name"], board.html(data) + board.text(data))
 
     def test_mix_controls_which_categories_appear(self):
         from feeditems import game
@@ -445,7 +445,7 @@ class DrinksTests(unittest.TestCase):
 
         def share(mix):
             cups = [c for _ in range(400) for c in game.new_game(menu, rng, mix=mix)["cups"]]
-            return sum(menu[c]["category"] == "七宗罪特调" for c in cups) / len(cups)
+            return sum(menu[c["id"]]["category"] == "七宗罪特调" for c in cups) / len(cups)
 
         self.assertLess(share(None), 0.25)
         self.assertEqual(share({"酒馆常备": 100, "七宗罪特调": 0, "怪药水": 0}), 0)
@@ -465,9 +465,11 @@ class DrinksTests(unittest.TestCase):
             state = logic.load_state(p._state_path, "a")
             if not state["game"]["active"]:
                 break
-            picks = "12" if state["game"]["double"]["you"] else "1"
-            self.run_(p.handle_drink_game(action="选杯", arg=picks, stream_id="a"))
+            game_ = state["game"]
+            want = [n for n in (1, 2, 3) if n != game_["bind"].get("her")][:2 if game_["double"]["you"] else 1]
+            self.run_(p.handle_drink_game(action="选杯", arg="".join(map(str, want)), stream_id="a"))
         view = self.run_(p.webui_overview())
+        self.assertTrue(any("喝了" in line for line in view["history"][0]["events"]))
         self.assertEqual(view["history"][0]["cap_you"], 60)
         self.assertEqual(view["capacity"]["her"], 70)
         self.assertEqual(view["capacity"]["players"][0]["cap"], 70)
@@ -662,6 +664,95 @@ class DrinksTests(unittest.TestCase):
         self.assertTrue(used <= set(page["queries"]) | set(page["actions"]), used - set(page["queries"]) - set(page["actions"]))
 
 
+class DrunkLevelTests(unittest.TestCase):
+    def test_level_covers_values_above_100(self):
+        self.assertEqual(logic.drunk_level(120), "断片")
+
+
+class ModeTests(unittest.TestCase):
+    def setUp(self):
+        from feeditems import game
+        self.game, self.menu = game, MENU
+
+    def test_roulette_first_move_is_drawn(self):
+        starts = [self.game.new_game(self.menu, random.Random(s), mode="roulette") for s in range(200)]
+        hers = sum(any("她先手" in n for n in g["notes"]) for g in starts)
+        self.assertTrue(70 < hers < 130, hers)
+        self.assertTrue(all(g["turn"] == "you" for g in starts if g["active"]))
+
+    def test_both_modes_always_finish_with_random_play(self):
+        for mode in ("cups", "roulette"):
+            for seed in range(300):
+                rng = random.Random(seed)
+                g = self.game.new_game(self.menu, rng, mode=mode)
+                for _ in range(300):
+                    if not g["active"]:
+                        break
+                    hand = g["hand"]["you"]
+                    if hand and rng.random() < 0.5:
+                        self.game.play_card(g, self.menu, rng.choice(hand), rng.randint(1, len(g["cups"])), rng)
+                    elif mode == "roulette":
+                        self.game.act(g, self.menu, rng.choice(["self", "serve"]), rng)
+                    else:
+                        free = [n for n in (1, 2, 3) if n != g["bind"].get("her")]
+                        self.game.choose(g, self.menu, rng.sample(free, 2 if g["double"]["you"] else 1), rng)
+                self.assertFalse(g["active"], (mode, seed))
+
+    def make_game(self, mode):
+        g = self.game.new_game(self.menu, random.Random(1), cap=500, mode=mode)
+        g["hand"] = {"you": list(self.game.CARDS), "her": []}
+        g.update(you=0.0, her=0.0, turn="you", fish={"you": False, "her": False}, double={"you": False, "her": False}, bind={})
+        g.get("rack", {}).update(poured=0, drunk=0)
+        return g
+
+    def test_cards(self):
+        g = self.make_game("roulette")
+        g["you"] = 200.0
+        self.game.play_card(g, self.menu, "洗脸")
+        self.assertEqual(g["you"], 117)
+        was = self.game.is_strong(self.menu, g["cups"][0])
+        self.game.play_card(g, self.menu, "调包", 1)
+        self.assertNotEqual(self.game.is_strong(self.menu, g["cups"][0]), was)
+        self.game.play_card(g, self.menu, "查验", 2)
+        self.assertTrue(g["cups"][1]["you"])
+        self.game.play_card(g, self.menu, "养鱼")
+        self.assertEqual((g["turn"], g["rack"]["poured"], g["last"]["you"][0]["id"]), ("you", 1, ""))
+
+    def test_bind_and_double(self):
+        g = self.make_game("cups")
+        self.game.play_card(g, self.menu, "劝酒", 3)
+        self.game.play_card(g, self.menu, "双杯")
+        third = g["cups"][2]["id"]
+        _, (mine, hers), _ = self.game.choose(g, self.menu, [1], random.Random(3))
+        self.assertEqual((len(mine), len(hers)), (1, 2))
+        self.assertIn(third, hers)
+
+    def test_roulette_self_light_keeps_turn(self):
+        g = self.make_game("roulette")
+        light = next(i for i in self.menu.values() if 0 < i.abv < self.game.STRONG_ABV)
+        g["cups"] = [{"id": light["id"], "you": False, "her": False}] * 3
+        _, (mine, hers), _ = self.game.act(g, self.menu, "self", random.Random(1))
+        self.assertEqual((len(mine), len(hers), g["turn"]), (1, 0, "you"))
+        self.game.act(g, self.menu, "serve", random.Random(1))
+        self.assertTrue(g["last"]["her"])
+
+    def test_off_mode_blocks_games(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = plugin_mod.FeedItemsPlugin()
+        p.set_plugin_config({"plugin": {"enabled": True, "config_version": "2.2.0"}})
+        p._ctx_override = types.SimpleNamespace(logger=types.SimpleNamespace(info=lambda *a: None, warning=lambda *a: None, debug=lambda *a: None))
+        base = Path(tmp.name)
+        p._weave, p._state_path, p._user_menu_path = base / "m.db", base / "s.json", base / "u.json"
+        self.assertEqual(asyncio.run(p.webui_overview())["play_mode"], "cups")
+        asyncio.run(p.webui_mode(mode="off"))
+        self.assertIn("关掉了", asyncio.run(p.handle_drink_game(action="开局", stream_id="a"))["content"])
+        asyncio.run(p.webui_mode(mode="roulette"))
+        asyncio.run(p.webui_game(action="开局"))
+        asyncio.run(p.webui_game(action="自己喝"))
+        self.assertEqual(logic.load_state(p._state_path, "webui")["game"]["mode"], "roulette")
+
+
 class GameTests(unittest.TestCase):
     def setUp(self):
         from feeditems import game
@@ -673,7 +764,7 @@ class GameTests(unittest.TestCase):
         for seed in range(300):
             g = self.game.new_game(self.menu, random.Random(seed))
             self.assertEqual(len(g["cups"]), 3)
-            counts.add(sum(1 for c in g["cups"] if self.menu[c].abv >= self.game.STRONG_ABV))
+            counts.add(sum(1 for c in g["cups"] if self.menu[c["id"]].abv >= self.game.STRONG_ABV))
         self.assertEqual(counts, {0, 1, 2, 3})
 
     def test_choose_updates_meters_and_deals_next_round(self):
@@ -693,32 +784,11 @@ class GameTests(unittest.TestCase):
         self.assertFalse(g["active"])
         self.assertIn(g["result"], {"you", "her", "tie"})
 
-    def test_cards_need_to_be_in_hand_and_work(self):
-        g = self.game.new_game(self.menu, random.Random(5))
-        self.assertIn("没有", self.game.play_card(g, self.menu, "冷静"))
-        g["hand"]["you"] = ["查验", "冷静", "双杯"]
-        g["you"] = 30.0
-        self.assertIn("查验", self.game.play_card(g, self.menu, "查验", 2))
-        self.assertEqual(g["seen"], [2])
-        self.game.play_card(g, self.menu, "冷静")
-        self.assertEqual(g["you"], 15.0)
-        self.game.play_card(g, self.menu, "双杯")
-        self.assertIn("2 个不同", self.game.choose(g, self.menu, [1], random.Random(1))[0])
-        text, (you, her), _ = self.game.choose(g, self.menu, [1, 2], random.Random(1))
-        self.assertEqual((len(you), len(her)), (2, 1))
-
     def test_bad_picks_rejected_and_inactive_game_handled(self):
         g = self.game.new_game(self.menu, random.Random(6))
-        self.assertIn("不同的杯号", self.game.choose(g, self.menu, [4], random.Random(1))[0])
+        self.assertIn("1 个杯号", self.game.choose(g, self.menu, [4], random.Random(1))[0])
         self.assertIn("没有进行中", self.game.choose(None, self.menu, [1])[0])
         self.assertIn("没有进行中", self.game.status(None, self.menu))
-
-    def test_her_calms_down_when_very_drunk(self):
-        g = self.game.new_game(self.menu, random.Random(7), cap=70)
-        g["her"], g["hand"]["her"] = 60.0, ["冷静"]
-        lines = []
-        self.game._her_cards(g, self.menu, random.Random(1), lines)
-        self.assertEqual(g["her"], 45.0)
 
     def test_plugin_tool_and_webui_flow(self):
         tmp = tempfile.TemporaryDirectory()

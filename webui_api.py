@@ -47,10 +47,7 @@ class WebUIApiMixin:
             return {"active": False, "text": "还没有开过局。"}
         view = {"active": bool(game.get("active")), "round": game["round"], "cap": game["cap"],
                 "you": round(game["you"]), "her": round(game["her"]), "result": game.get("result", ""),
-                "hand": list(game["hand"]["you"]), "strong": sum(1 for c in game["cups"] if menu.get(c) and menu[c].abv >= dgame.STRONG_ABV),
-                "seen": [{"cup": n, "name": menu[game["cups"][n - 1]]["name"], "abv": menu[game["cups"][n - 1]].abv}
-                         for n in game.get("seen", []) if menu.get(game["cups"][n - 1])],
-                "double": bool(game.get("double", {}).get("you"))}
+                "mode": game.get("mode", "cups"), "strong": dgame._strong_count(game, menu) if game.get("mode") else 0}
         view["text"] = dgame.status(game, menu)
         return view
 
@@ -71,6 +68,15 @@ class WebUIApiMixin:
         rows = [{"name": slot.get("label") or "私聊", "cap": dgame.caps_for(logic.load_state(self._state_path, sid), now)[0]}
                 for sid, slot in state.get("sessions", {}).items() if sid != WEBUI_SID]
         return {"base": base, "grow": grow, "her": dgame.caps_for(state, now)[1], "players": rows}
+
+    @API("webui_mode", description="WebUI：酒诡玩法：关闭 / 轮盘 / 酒诡", version="1")
+    async def webui_mode(self, mode: str = "", **kwargs: Any) -> dict[str, Any]:
+        if mode not in dgame.MODES:
+            return self._fail("没有这种模式")
+        state = logic.load_state(self._state_path)
+        state["play_mode"] = mode
+        logic.save_state(self._state_path, state)
+        return {"ok": True, "message": "对局已关闭" if mode == "off" else f"已切到{dgame.MODES[mode]}，下一局生效"}
 
     @API("webui_sip", description="WebUI：设置她说话时随机喝酒的开关、概率和类别", version="1")
     async def webui_sip(self, sip_json: str = "", **kwargs: Any) -> dict[str, Any]:
@@ -119,7 +125,7 @@ class WebUIApiMixin:
         logic.save_state(self._state_path, state)
         return {"ok": True, "message": "出酒比例已保存，下一局生效" if mix else "已恢复默认比例"}
 
-    @API("webui_game", description="WebUI：酒诡对局（开局 / 选杯 / 出牌 / 结束）", version="1")
+    @API("webui_game", description="WebUI：酒诡对局（开局 / 选杯 / 自己喝 / 敬她 / 出牌 / 结束）", version="1")
     async def webui_game(self, action: str = "状态", arg: str = "", **kwargs: Any) -> dict[str, Any]:
         state = logic.load_state(self._state_path, WEBUI_SID)
         text = self.play_game(state, action, arg, time.time())
@@ -164,10 +170,11 @@ class WebUIApiMixin:
                          "mean_hours": self.config.accident.mean_hours},
             "game": self._game_view(state, menu),
             "tables": self._tables(state, menu, now),
-            "art": {str(n): [board.bottle(n), board.bottle(n, True)] for n in (1, 2, 3)},
+            "art": {str(n): [board.bottle(n), board.bottle(n, True)] for n in range(1, 7)},
             "history": state.get("history", [])[-30:][::-1],
             "capacity": self._capacity_view(state, now),
             "sip": logic.sip_setting(state, menu),
+            "play_mode": dgame.play_mode(state),
             "mix": [{"name": c, "share": v} for c, v in dgame.mix_of(state, menu).items()],
             "features": {"market": self.market_on(), "body": self.config.body.link_enabled},
             "categories": sorted({i.get("category", "") for i in menu.values()}),

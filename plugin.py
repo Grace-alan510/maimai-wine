@@ -347,14 +347,15 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         game, sid = state["game"], state.get("_sid")
 
         def names(rows):
-            return [menu[r["id"]].shown if r["id"] in menu else r["id"] for r in rows]
+            return [menu[r["id"]].shown if r["id"] in menu else r["id"] or "养鱼（没喝）" for r in rows]
 
         state.setdefault("history", []).append({
             "at": datetime.fromtimestamp(now_ts).astimezone().isoformat(timespec="minutes"), "sid": sid,
             "label": "界面练习桌" if sid == "webui" else state.get("_label") or "私聊",
             "result": game.get("result") or "quit", "you": int(game["you"]), "her": int(game["her"]),
             "cap_you": dgame.caps(game)["you"], "cap_her": dgame.caps(game)["her"],
-            "rounds": [{"round": r["round"], "you": names(r["you"]), "her": names(r["her"])} for r in game.get("history", [])]})
+            "rounds": [{"round": r["round"], "you": names(r["you"]), "her": names(r["her"])} for r in game.get("history", [])],
+            "mode": game.get("mode", "cups"), "events": game.get("events", [])[-80:]})
         del state["history"][:-100]
         if sid != "webui":
             dgame.grow_after_game(state, now_ts)
@@ -395,7 +396,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         """发面板，并告诉模型对方已经看到了什么。"""
         if await self.send_board(state, stream_id):
             return text + "（游戏面板已经发给对方，上面有酒名、醉度、手牌和下一步。别照抄数字，用你自己的口吻接话就好。）"
-        return text + "（对方看不到这些结果，回复里要告诉对方喝了什么、醉度和手里的卡。）"
+        return text + "（对方看不到这些结果，回复里要告诉对方喝了什么、、醉度和手里的卡。）"
 
     @staticmethod
     def _label(kwargs: dict[str, Any]) -> str:
@@ -503,15 +504,24 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         game = state.get("game")
         if dgame.missing_cups(game, menu):
             dgame.refill(game, menu, rng)
+        mode = dgame.play_mode(state)
+        if action in {"记录", "历史", "战绩", "history"}:
+            return self.history_text(state, state.get("_sid"))
+        if mode == "off":
+            return "酒诡对局在插件页关掉了，现在玩不了。"
         if action in {"开局", "开始", "new", "start"}:
             if not [i for i in menu.values() if i.abv > 0]:
                 return "酒单里没有带度数的酒，开不了局。"
             mine, hers = dgame.caps_for(state, now_ts)
             if state.get("_sid") == "webui":  # 练习桌不用练出来的酒量
                 mine = hers = dgame.capacity(state)[0]
-            state["game"] = dgame.new_game(menu, rng, cap=mine, her_cap=hers, mix=dgame.mix_of(state, menu))
+            state["game"] = dgame.new_game(menu, rng, cap=mine, her_cap=hers, mix=dgame.mix_of(state, menu), mode=mode)
             logic.note(state, now_ts, "酒诡对局开局")
-            return "酒诡对局开始了！" + dgame.status(state["game"], menu) + "规则：每回合盲选一杯喝，谁先醉到上限谁吐了谁输；每喝一杯抽一张卡。"
+            how = ("规则：从左到右喝，对方选“自己喝”或“敬你”，自己喝到淡酒可以继续；先醉到上限的人吐了、判输。" if mode == "roulette"
+                   else "规则：每回合两人同时各盲选一杯喝，谁先醉到上限谁吐了谁输；每喝一杯抽一张卡。")
+            game = state["game"]
+            text = "酒诡对局开始了！" + (" ".join(game["notes"]) + " " if game["notes"] else "") + dgame.status(game, menu) + how
+            return self._settle(state, menu, now_ts, game, text, game.pop("opening", ([], [])), not game["active"])
         if action in {"结束", "认输", "end"}:
             if not game or not game.get("active"):
                 return "现在没有进行中的酒诡对局。"
@@ -520,43 +530,51 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                 self.record_game(state, menu, now_ts)
             logic.note(state, now_ts, "酒诡对局被结束")
             return "这局酒诡对局结束了，不分胜负。"
-        if action in {"记录", "历史", "战绩", "history"}:
-            return self.history_text(state, state.get("_sid"))
         if action in {"状态", "查看", "status", ""}:
             return dgame.status(game, menu)
-        if action in {"出牌", "card"}:
-            parts = arg.replace("，", " ").replace(",", " ").split()
-            card = parts[0] if parts else ""
-            cup = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-            return dgame.play_card(game, menu, card, cup, rng)
-        if action in {"选杯", "喝", "pick"}:
-            nums = [int(c) for c in arg if c in "123"]
-            text, (you_ids, her_ids), over = dgame.choose(game, menu, nums, rng)
-            for ids, target in ((you_ids, "user"), (her_ids, "her")):
-                for iid in ids:
-                    it = menu.get(iid)
-                    if it is not None and it.rare and it.get("effect") == "style":
-                        logic.apply_item(state, it, now_ts, "game", target=target)
-                        text += f" 「{it["name"]}」的怪异效果上身了（{'对方' if target == 'user' else '你'}）。"
-            if over:
-                self.record_game(state, menu, now_ts)
-                logic.note(state, now_ts, "酒诡对局结束：" + {"you": "对方赢", "her": "她赢", "tie": "平局"}.get(game.get("result", ""), ""))
-            return text
-        return "不认识这个操作，可用：开局、状态、出牌、选杯、结束。"
+        parts = f"{action} {arg}".replace("，", " ").replace(",", " ").split()
+        card = next((c for c in dgame.CARDS if c in parts or action == c), "")
+        digits = [int(c) for c in "".join(parts) if c.isdigit()]
+        if action in {"出牌", "card"} or card:
+            if not card:
+                return "要说清出哪张卡：" + "、".join(dgame.CARDS) + "。"
+            text, (you_ids, her_ids), over = dgame.play_card(game, menu, card, digits[0] if digits else 0, rng)
+        elif action in {"选杯", "喝", "pick"} and not (game and game.get("mode") == "roulette"):
+            text, (you_ids, her_ids), over = dgame.choose(game, menu, [d for d in digits if d in (1, 2, 3)], rng)
+        elif action in {"自己喝", "敬她", "敬你", "self", "serve"}:
+            text, (you_ids, her_ids), over = dgame.act(game, menu, "self" if action in {"自己喝", "self"} else "serve", rng)
+        else:
+            return "不认识这个操作。酒诡模式用：选杯、出牌；轮盘模式用：自己喝、敬她、出牌；另外还有开局、状态、结束、记录。"
+        return self._settle(state, menu, now_ts, game, text, (you_ids, her_ids), over)
+
+    def _settle(self, state, menu, now_ts, game, text, ids_pair, over):
+        """喝下去的稀有酒效果上身；分出胜负就记进对局记录。"""
+        you_ids, her_ids = ids_pair
+        for ids, target in ((you_ids, "user"), (her_ids, "her")):
+            for iid in ids:
+                it = menu.get(iid)
+                if it is not None and it.rare and it.get("effect") == "style":
+                    logic.apply_item(state, it, now_ts, "game", target=target)
+                    text += f" 「{it['name']}」的怪异效果上身了（{'对方' if target == 'user' else '你'}）。"
+        if over and (you_ids or her_ids):
+            self.record_game(state, menu, now_ts)
+            logic.note(state, now_ts, "酒诡对局结束：" + {"you": "对方赢", "her": "她赢", "tie": "平局"}.get(game.get("result", ""), ""))
+        return text
 
     @Tool(
         "drink_game",
-        description=("和对方在私聊里玩「酒诡对局」：每回合 3 杯盲盖（会告诉你有几杯烈酒），对方和你各盲选一杯喝，谁先醉到上限"
-                     "（吐了）谁输；每喝一杯抽一张卡：查验（偷看一杯）、双杯（多喝一杯）、冷静（醉度 -15）。"
-                     "对方说“开一局”“来玩酒局”时 action=开局；对方选杯 action=选杯、arg 填杯号如“2”（双杯时“1,3”）；"
-                     "对方出牌 action=出牌、arg 填“查验 2”“冷静”“双杯”；想看局势 action=状态；认输 action=结束。"
-                     "对方问自己喝了什么、手里有什么卡、打到哪了，action=状态；问战绩或历史记录，action=记录。插件会把游戏面板直接发给对方。"
-                     "这是娱乐游戏，不是真的喝酒；按返回的结果自然地演出来，你的手牌别直接报给对方。"),
+        description=("和对方在私聊里玩「酒诡对局」，比酒量，谁先醉到上限（吐了）谁输。对方说“开一局”“来玩酒局”时 action=开局。"
+                     "酒诡模式：对方报杯号时 action=选杯、arg 填杯号（被劝两杯时“1,3”）。"
+                     "轮盘模式：对方说“自己喝”时 action=自己喝；说“敬你”“给你喝”时 action=敬她。"
+                     "对方出卡时 action=出牌，arg 填卡名和杯号，如“劝酒 3”“双杯”“养鱼”“查验 2”“调包 1”“洗脸”。"
+                     "问现在什么情况、手里有什么、打到哪了：action=状态；认输：action=结束；问战绩：action=记录。"
+                     "不确定当前是哪种模式就先用 action=状态。插件会把游戏面板直接发给对方。"
+                     "这是娱乐游戏，不是真的喝酒；按返回的结果自然地演出来。"),
         parameters=[
             ToolParameterInfo(name="action", param_type=ToolParamType.STRING,
-                              description="开局 / 选杯 / 出牌 / 状态 / 结束 / 记录", required=True),
+                              description="开局 / 选杯 / 自己喝 / 敬她 / 出牌 / 状态 / 结束 / 记录", required=True),
             ToolParameterInfo(name="arg", param_type=ToolParamType.STRING,
-                              description="选杯填杯号；出牌填卡名（查验要加杯号）", required=False, default=""),
+                              description="选杯填杯号；出牌填卡名和杯号", required=False, default=""),
         ],
         visibility="visible",
     )

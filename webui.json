@@ -29,6 +29,8 @@
         "capacity": {"api": "webui_capacity", "version": "1",
                      "parameters": {"base": {"type": "integer", "required": true, "minimum": 50, "maximum": 500},
                                     "grow": {"type": "string", "required": true, "max_length": 3}}},
+        "mode": {"api": "webui_mode", "version": "1",
+                 "parameters": {"mode": {"type": "string", "required": true, "max_length": 10}}},
         "sip": {"api": "webui_sip", "version": "1",
                 "parameters": {"sip_json": {"type": "string", "required": true, "max_length": 6000}}},
         "mix": {"api": "webui_mix", "version": "1",

@@ -342,7 +342,7 @@ def drunk_now(state, now_ts):
 
 
 def drunk_level(value):
-    return next(name for limit, name in LEVELS if value < limit)
+    return next((name for limit, name in LEVELS if value < limit), LEVELS[-1][1])
 
 
 def add_drunk(state, item, now_ts):
