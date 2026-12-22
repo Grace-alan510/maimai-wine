@@ -181,15 +181,25 @@ def find_item(menu, text, rare=None):
 
 # ---------- 状态文件 ----------
 
-def load_state(path):
+USER_KEYS = ("user_effects", "user_drunk", "game")  # 对方的状态：按私聊会话分开存
+
+
+def load_state(path, sid=None):
+    """读状态。sid 是会话 id：给了就把这个会话里对方的效果、醉度和对局挂到顶层键上，存盘时再放回去。
+    她身上的效果、背包、日志是全局的。"""
     try:
         state = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         state = {}
     state.setdefault("bag", {})
     state.setdefault("effects", [])        # 她身上的效果
-    state.setdefault("user_effects", [])   # 对方身上的效果（娱乐设定）
-    state.setdefault("user_drunk", {"v": 0.0, "t": 0.0})
+    for key in USER_KEYS:  # 旧版是全局一份，分不清是谁的，丢掉（效果最长 30 分钟）
+        state.pop(key, None)
+    slot = state.setdefault("sessions", {}).get(sid) or {}
+    state["user_effects"] = slot.get("user_effects", [])   # 对方身上的效果（娱乐设定）
+    state["user_drunk"] = slot.get("user_drunk", {"v": 0.0, "t": 0.0})
+    state["game"] = slot.get("game")
+    state["_sid"] = sid
     state.setdefault("done", {})
     state.setdefault("spent", [])
     state.setdefault("log", [])
@@ -201,8 +211,17 @@ def save_state(path, state):
     path.parent.mkdir(parents=True, exist_ok=True)
     state["log"] = state["log"][-60:]
     state["done"] = dict(list(state["done"].items())[-300:])
+    out = {k: v for k, v in state.items() if k not in USER_KEYS and k != "_sid"}
+    sid = state.get("_sid")
+    if sid is not None:
+        out["sessions"] = state.setdefault("sessions", {})
+        slot = {k: state[k] for k in USER_KEYS if state.get(k)}
+        if slot.get("user_effects") or (slot.get("user_drunk") or {}).get("v") or slot.get("game"):
+            out["sessions"][sid] = slot
+        else:
+            out["sessions"].pop(sid, None)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -283,7 +302,7 @@ def apply_item(state, item, now_ts, source, scene="", target="her", rng=None):
     for effect in effects:
         if effect["id"] == item["id"]:
             effect["expire_ts"] = min(effect["expire_ts"] + add, now_ts + MAX_MINUTES * 60)
-            effect["source"], effect["scene"] = source, scene
+            effect["source"], effect["scene"], effect["by"] = source, scene, state.get("_sid")
             note(state, now_ts, f"{who}：{item.shown} 续期（{source}）")
             return "extended", 0
     if not item.bypass and sum(1 for e in effects if not e.get("bypass")) >= MAX_ACTIVE:
@@ -291,7 +310,7 @@ def apply_item(state, item, now_ts, source, scene="", target="her", rng=None):
     effects.append({"id": item["id"], "name": item["name"], "emoji": item.get("emoji", ""),
                     "prompt": str(item.get("prompt") or "").strip(), "flavor": str(item.get("flavor") or ""),
                     "abv": item.abv,
-                    "expire_ts": now_ts + add, "source": source, "scene": scene})
+                    "expire_ts": now_ts + add, "source": source, "scene": scene, "by": state.get("_sid")})
     note(state, now_ts, f"{who}：{item.shown} 生效 {item.minutes} 分钟（{source}）")
     return "started", 0
 
@@ -315,14 +334,14 @@ def add_drunk(state, item, now_ts):
     state["user_drunk"] = {"v": min(120.0, max(0.0, value)), "t": now_ts}
 
 
-def effect_block(effects, now_ts):
+def effect_block(effects, now_ts, sid=None):
     """生成注入她回复提示词的文字（她自己身上的效果）；没有效果返回空串。"""
     lines = []
     for e in effects:
         left = max(1, int((e["expire_ts"] - now_ts) // 60))
         if e.get("source") == "accident":
             origin = f"你刚才{e.get('scene') or '不小心'}，自己用掉了「{e['name']}」。你清楚这是自己干的，可以自然地吐槽、解释或害羞，但别说是系统或设定。"
-        elif e.get("source") == "user":
+        elif e.get("source") == "user" and e.get("by") == sid:  # 别的会话里不提是谁给的
             origin = f"对方刚给你吃了「{e['name']}」，你知道自己吃了它。"
         else:
             origin = f"你用了「{e['name']}」。"

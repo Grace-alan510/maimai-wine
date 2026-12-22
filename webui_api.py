@@ -16,6 +16,9 @@ from maibot_sdk import API
 from . import game as dgame
 from . import logic
 
+# 界面没有聊天会话：这里的“我喝”和对局单独存一份，不进任何聊天
+WEBUI_SID = "webui"
+
 
 class WebUIApiMixin:
     """WebUI 页面绑定的 API（短名，宿主解析为 {plugin_id}.{name}）。"""
@@ -52,7 +55,7 @@ class WebUIApiMixin:
 
     @API("webui_game", description="WebUI：酒诡对局（开局 / 选杯 / 出牌 / 结束）", version="1")
     async def webui_game(self, action: str = "状态", arg: str = "", **kwargs: Any) -> dict[str, Any]:
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, WEBUI_SID)
         text = self.play_game(state, action, arg, time.time())
         logic.save_state(self._state_path, state)
         return {"ok": True, "message": text}
@@ -61,7 +64,7 @@ class WebUIApiMixin:
     async def webui_overview(self, **kwargs: Any) -> dict[str, Any]:
         now = time.time()
         menu = self.menu()
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, WEBUI_SID)
         layer = logic.load_user_layer(self._user_menu_path)
         try:
             builtin = logic.load_builtin(self._menu_path)
@@ -168,12 +171,12 @@ class WebUIApiMixin:
         item = menu.get(str(item_id or "").strip())
         if item is None:
             return self._fail("酒单里没有这一项")
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, WEBUI_SID)
         now = time.time()
         ok, text = await self.serve(state, item, who if who in {"her", "user", "both"} else "her", "user", now)
         if ok:
             logic.save_state(self._state_path, state)
-        preview = "\n\n".join(b for b in (logic.effect_block(state["effects"], now), logic.user_block(state, now)) if b)
+        preview = "\n\n".join(b for b in (logic.effect_block(state["effects"], now, WEBUI_SID), logic.user_block(state, now)) if b)
         return {"ok": ok, "message": text.replace("按这个结果接话，自然地体现出来。", ""), "preview": preview,
                 **({} if ok else {"error": text})}
 
@@ -199,9 +202,10 @@ class WebUIApiMixin:
         now = time.time()
         if who in {"her", "all"}:
             state["effects"] = []
-        if who in {"user", "all"}:
-            state["user_effects"] = []
-            state["user_drunk"] = {"v": 0.0, "t": now}
+        if who in {"user", "all"}:  # 清掉所有会话里对方的效果和醉度，对局保留
+            for slot in state["sessions"].values():
+                slot.pop("user_effects", None)
+                slot.pop("user_drunk", None)
         logic.note(state, now, f"清除效果：{ {'her': '她', 'user': '对方', 'all': '双方'}.get(who, who) }（界面）")
         logic.save_state(self._state_path, state)
         return {"ok": True}

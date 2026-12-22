@@ -310,7 +310,7 @@
 
   // ---------- 对局 ----------
   function viewGame() {
-    var g = S.data.game || {}, h = '<div class="grid2"><div class="card"><h2>酒诡对局</h2>';
+    var g = S.data.game || {}, h = '<div class="grid2"><div class="card"><h2>酒诡对局</h2><div class="note">这里开的局和“我喝”只在界面里生效，不进任何聊天。</div>';
     if (!g.active) {
       h += '<div class="note">' + esc(g.result ? "上一局结果：" + ({ you: "你赢了", her: "她赢了", tie: "平局" }[g.result] || "") : g.text) + "</div>"
         + '<div class="row" style="margin-top:10px"><button class="btn primary" data-act="game" data-a="开局" data-g="">开一局</button></div>';

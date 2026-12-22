@@ -326,11 +326,35 @@ class DrinksTests(unittest.TestCase):
         self.assertEqual(len(sins), 7)
         self.assertTrue(all(i.rare and i.abv > 0 and i.get("food") for i in sins))
 
+    def test_user_state_is_isolated_per_session(self):
+        p, _ = self.make()
+        self.run_(p.handle_feed_item(item="白酒", who="一起", stream_id="a"))
+        self.run_(p.handle_drink_game(action="开局", stream_id="a"))
+        hook = lambda sid: self.run_(p.on_replyer_before_request(extra_prompt="", session_id=sid))
+        a = hook("a")["modified_kwargs"]["extra_prompt"]
+        b = hook("b")["modified_kwargs"]["extra_prompt"]  # 她喝了，别的会话仍看得到她的风格
+        self.assertIn("对方的酒诡状态", a)
+        self.assertIn("对方刚给你吃了", a)
+        self.assertNotIn("对方的酒诡状态", b)
+        self.assertNotIn("对方刚给你吃了", b)
+        self.assertIn("临时说话风格", b)
+        self.assertIn("没有进行中", self.run_(p.handle_drink_game(action="结束", stream_id="b"))["content"])
+        self.assertIn("第 1 回合", self.run_(p.handle_drink_game(action="状态", stream_id="a"))["content"])
+        self.assertEqual(self.run_(p.webui_overview())["user"]["effects"], [])
+        self.run_(p.webui_use(item_id="chili", who="user"))
+        self.assertEqual(len(logic.load_state(p._state_path, "a")["user_effects"]), 1)
+        self.run_(p.tick(datetime.now(TZ)))
+        self.assertEqual(len(logic.load_state(p._state_path, "a")["user_effects"]), 1)
+        self.run_(p.webui_clear(who="user"))
+        state = logic.load_state(p._state_path, "a")
+        self.assertEqual(state["user_effects"], [])
+        self.assertTrue(state["game"]["active"])
+
     def test_user_drinks_alone_does_not_touch_her(self):
         p, api = self.make()
         out = self.run_(p.handle_feed_item(item="啤酒", who="我"))
         self.assertIn("对方也喝了", out["content"])
-        state = logic.load_state(p._state_path)
+        state = logic.load_state(p._state_path, "")
         self.assertEqual(state["effects"], [])
         self.assertEqual(len(state["user_effects"]), 1)
         self.assertEqual(api.meals, [])
@@ -339,7 +363,7 @@ class DrinksTests(unittest.TestCase):
     def test_together_affects_both_and_drunk_level_grows(self):
         p, api = self.make()
         self.run_(p.handle_feed_item(item="白酒", who="一起"))
-        state = logic.load_state(p._state_path)
+        state = logic.load_state(p._state_path, "")
         self.assertEqual(len(state["effects"]), 1)
         self.assertEqual(len(state["user_effects"]), 1)
         self.assertEqual(api.meals, ["白酒"])
@@ -352,13 +376,13 @@ class DrinksTests(unittest.TestCase):
         # 一起 + 稀有 + 她没有 → 只有对方喝
         out = self.run_(p.handle_feed_item(item="洗脑循环", who="一起"))
         self.assertIn("对方也喝了", out["content"])
-        self.assertEqual(logic.load_state(p._state_path)["effects"], [])
+        self.assertEqual(logic.load_state(p._state_path, "")["effects"], [])
 
     def test_she_refuses_alcohol_when_too_drunk(self):
         p, api = self.make(bac=0.4)
         out = self.run_(p.handle_feed_item(item="白酒", who="她"))
         self.assertIn("推开", out["content"])
-        self.assertEqual(logic.load_state(p._state_path)["effects"], [])
+        self.assertEqual(logic.load_state(p._state_path, "")["effects"], [])
         self.assertEqual(api.meals, [])
         # 非酒不受影响
         self.assertIn("你喝下了", self.run_(p.handle_feed_item(item="咖啡", who="她"))["content"])
@@ -366,16 +390,16 @@ class DrinksTests(unittest.TestCase):
     def test_water_sobers_user_up(self):
         p, _ = self.make()
         self.run_(p.handle_feed_item(item="白酒", who="我"))
-        before = logic.drunk_now(logic.load_state(p._state_path), time.time())
+        before = logic.drunk_now(logic.load_state(p._state_path, ""), time.time())
         self.run_(p.handle_feed_item(item="清水", who="我"))
-        after = logic.drunk_now(logic.load_state(p._state_path), time.time())
+        after = logic.drunk_now(logic.load_state(p._state_path, ""), time.time())
         self.assertLess(after, before)
 
     def test_emetic_purges_both_sides_then_wears_off(self):
         p, _ = self.make()
         self.run_(p.handle_feed_item(item="红酒", who="一起"))
         self.run_(p.handle_feed_item(item="催吐药", who="一起"))
-        state = logic.load_state(p._state_path)
+        state = logic.load_state(p._state_path, "")
         self.assertEqual([e["id"] for e in state["effects"]], ["emetic"])
         self.assertEqual([e["id"] for e in state["user_effects"]], ["emetic"])
         self.assertLess(logic.drunk_now(state, time.time()), 1)
@@ -407,7 +431,7 @@ class DrinksTests(unittest.TestCase):
 
     def test_hook_injects_user_block(self):
         p, _ = self.make()
-        self.run_(p.handle_feed_item(item="红酒", who="我"))
+        self.run_(p.handle_feed_item(item="红酒", who="我", stream_id="s"))
         out = self.run_(p.on_replyer_before_request(extra_prompt="原", session_id="s"))
         merged = out["modified_kwargs"]["extra_prompt"]
         self.assertIn("对方的酒诡状态", merged)
@@ -578,12 +602,14 @@ class GameTests(unittest.TestCase):
         self.assertIn("开始", run(p.handle_drink_game(action="开局"))["content"])
         self.assertIn("第 1 回合", run(p.handle_drink_game(action="状态"))["content"])
         self.assertIn("私聊", run(p.handle_drink_game(action="开局", group_id="1"))["content"])
-        view = run(p.webui_overview())["game"]
-        self.assertTrue(view["active"] and view["round"] == 1)
-        out = run(p.webui_game(action="选杯", arg="2"))["message"]
+        self.assertFalse(run(p.webui_overview())["game"]["active"])  # 聊天里的局不进界面
+        out = run(p.handle_drink_game(action="选杯", arg="2"))["content"]
         self.assertIn("喝了2号杯", out)
         self.assertIn("结束", run(p.handle_drink_game(action="结束"))["content"])
-        self.assertFalse(run(p.webui_overview())["game"]["active"])
+        run(p.webui_game(action="开局"))
+        view = run(p.webui_overview())["game"]
+        self.assertTrue(view["active"] and view["round"] == 1)
+        self.assertIn("没有进行中", run(p.handle_drink_game(action="结束"))["content"])
         tmp.cleanup()
 
 

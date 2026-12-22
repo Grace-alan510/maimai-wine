@@ -161,11 +161,15 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                 dirty = True
             dirty |= self._shop(state, menu, now)
             dirty |= await self._accident(state, menu, now)
-        before = (len(state["effects"]), len(state["user_effects"]))
+        before = len(state["effects"])
         logic.active_effects(state, now.timestamp())
-        logic.active_effects(state, now.timestamp(), "user")
-        if (len(state["effects"]), len(state["user_effects"])) != before:
+        if len(state["effects"]) != before:
             dirty = True
+        for slot in state["sessions"].values():
+            kept = [e for e in slot.get("user_effects", []) if e["expire_ts"] > now.timestamp()]
+            if len(kept) != len(slot.get("user_effects", [])):
+                slot["user_effects"] = kept
+                dirty = True
         if dirty:
             logic.save_state(self._state_path, state)
 
@@ -339,6 +343,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         if kwargs.get("group_id"):
             return self._reply("群里不接受这个，只有私聊里才可以。")
         menu = self.menu()
+        sid = str(kwargs.get("stream_id") or "")
         side = self.parse_who(who)
         market = self.config.market.enabled
         found = logic.find_item(menu, item, rare=False if side == "her" and market else None)
@@ -356,7 +361,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                     return self._reply("这是黑市才有的稀有货，你背包里没有。按这个结果接话。")
             else:
                 from_bag = True
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, sid)
         ok, text = await self.serve(state, found, side, "user" if side != "user" else "user-self", time.time(), from_bag)
         if ok:
             logic.save_state(self._state_path, state)
@@ -376,7 +381,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
         if not self.config.plugin.enabled or not self.config.market.enabled:
             return self._reply("你现在没有背包，也没有这回事。别说你用了什么。")
         menu = self.menu()
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, str(kwargs.get("stream_id") or ""))
         if not str(item or "").strip():
             return self._reply("你的背包里有：" + logic.bag_text(state, menu) + "。")
         found = logic.find_item(menu, item)
@@ -449,7 +454,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
             return self._reply("酒诡功能没开。")
         if kwargs.get("group_id"):
             return self._reply("酒诡对局只在私聊里玩。")
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, str(kwargs.get("stream_id") or ""))
         text = self.play_game(state, action, arg, time.time())
         logic.save_state(self._state_path, state)
         return self._reply(text)
@@ -457,7 +462,7 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
     @HookHandler(
         "maisaka.replyer.before_request",
         name="feed_items_replyer_inject",
-        description="酒诡效果：把她身上生效中的说话风格、对方的酒诡状态追加到 replyer 的 extra_prompt（私聊群聊都生效）",
+        description="酒诡效果：把她身上生效中的说话风格、当前会话里对方的酒诡状态追加到 replyer 的 extra_prompt",
         mode=HookMode.BLOCKING,
         error_policy=ErrorPolicy.SKIP,
         order=HookOrder.LATE,
@@ -466,9 +471,9 @@ class FeedItemsPlugin(WebUIApiMixin, MaiBotPlugin):
                                         session_id: str = "", **kwargs: Any) -> dict[str, Any]:
         if not self.config.plugin.enabled:
             return {"action": "continue"}
-        state = logic.load_state(self._state_path)
+        state = logic.load_state(self._state_path, session_id)
         now = time.time()
-        blocks = [b for b in (logic.effect_block(logic.active_effects(state, now), now),
+        blocks = [b for b in (logic.effect_block(logic.active_effects(state, now), now, session_id),
                               logic.user_block(state, now)) if b]
         if not blocks:
             return {"action": "continue"}
